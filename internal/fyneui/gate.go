@@ -263,11 +263,7 @@ func (ui *AppUI) showVaultGate() {
 	inset := container.New(layout.NewCustomPaddedLayout(28, 16, 28, 28), content)
 	card := container.NewStack(widthSizer, cardBgRect, inset)
 
-	pageBg := canvas.NewRectangle(ColorLightSidebar)
-	if ui.currentIsDark() {
-		pageBg.FillColor = ColorDarkCanvas
-	}
-	ui.win.SetContent(container.NewStack(pageBg, container.NewCenter(card)))
+	ui.win.SetContent(container.NewStack(ui.gateBackground(), container.NewCenter(card)))
 	ui.win.Canvas().Focus(pass1)
 }
 
