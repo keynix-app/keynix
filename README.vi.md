@@ -7,7 +7,7 @@
 <p align="center">
   <b>Trình quản lý khóa &amp; mã hóa</b><br>
   Ứng dụng desktop + CLI viết bằng Go để quản lý tệp OpenPGP, kho khóa và vault mã hóa cục bộ.<br>
-  <sub>Copyright © 2026 Ocean / keynix-app · <a href="LICENSE">GPL-3.0</a></sub>
+  <sub>Copyright © 2026 CanhDX · <a href="LICENSE">GPL-3.0</a></sub>
 </p>
 
 <p align="center">
@@ -155,6 +155,6 @@ Advisories thay vì mở issue công khai.
 
 ## Giấy phép
 
-Copyright © 2026 Ocean / keynix-app.
+Copyright © 2026 CanhDX.
 
 Keynix là phần mềm tự do theo [GNU GPL v3](LICENSE): bạn được dùng, nghiên cứu, sửa và chia sẻ, với điều kiện các bản phái sinh cũng mở mã nguồn theo cùng giấy phép. Phần mềm không kèm bảo hành.
