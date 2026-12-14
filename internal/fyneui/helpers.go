@@ -106,7 +106,7 @@ func (ui *AppUI) copySensitive(text string) {
 func (ui *AppUI) promptPassphrase(title string, onOK func(pass string)) {
 	passEntry := widget.NewPasswordEntry()
 	passEntry.SetPlaceHolder(ui.tr("Nhập mật khẩu khóa...", "Enter passphrase..."))
-	d := dialog.NewForm(
+	d := ui.newFormSheet(
 		title,
 		ui.tr("Mở khóa", "Unlock"),
 		ui.tr("Hủy", "Cancel"),
@@ -117,9 +117,7 @@ func (ui *AppUI) promptPassphrase(title string, onOK func(pass string)) {
 			if ok {
 				onOK(passEntry.Text)
 			}
-		},
-		ui.win,
-	)
+		})
 	d.Resize(fyne.NewSize(420, 170))
 	d.Show()
 }

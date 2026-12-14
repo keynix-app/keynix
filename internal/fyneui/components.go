@@ -186,6 +186,21 @@ func (ui *AppUI) makeHeading(text string, size float32) *canvas.Text {
 	return t
 }
 
+// makeMutedWrap is secondary text that wraps to the width it is given, for narrow
+// panes where a single-line canvas.Text would push the layout wider.
+func (ui *AppUI) makeMutedWrap(text string) *widget.RichText {
+	rt := widget.NewRichText(&widget.TextSegment{
+		Text: text,
+		Style: widget.RichTextStyle{
+			ColorName: theme.ColorNamePlaceHolder, // the muted text colour of the theme
+			SizeName:  theme.SizeNameCaptionText,
+			Inline:    true,
+		},
+	})
+	rt.Wrapping = fyne.TextWrapWord
+	return rt
+}
+
 func (ui *AppUI) makeMutedText(text string, size float32) *canvas.Text {
 	_, _, _, _, _, mutedCol := ui.paletteColors()
 	t := canvas.NewText(text, mutedCol)

@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/cloud"
@@ -211,7 +212,7 @@ func (ui *AppUI) showRecoveryUnlockDialog() {
 	newPw1 := widget.NewPasswordEntry()
 	newPw1.SetPlaceHolder(fmt.Sprintf(ui.tr("Tối thiểu %d ký tự...", "Minimum %d characters..."), vault.MinPasswordLen))
 	newPw2 := widget.NewPasswordEntry()
-	d := dialog.NewForm(
+	d := ui.newFormSheet(
 		ui.tr("Khôi phục Keynix Vault", "Recover Keynix Vault"),
 		ui.tr("Khôi phục & Đặt mật khẩu mới", "Recover & Set New Password"),
 		ui.tr("Hủy", "Cancel"),
@@ -233,9 +234,7 @@ func (ui *AppUI) showRecoveryUnlockDialog() {
 				return
 			}
 			ui.showMainWorkspace()
-		},
-		ui.win,
-	)
+		})
 	d.Resize(fyne.NewSize(520, 260))
 	d.Show()
 }
@@ -461,7 +460,7 @@ func (ui *AppUI) renderCenter() {
 		}
 	}
 	if target != nil {
-		ui.centerHost.Objects = []fyne.CanvasObject{container.NewPadded(target)}
+		ui.centerHost.Objects = []fyne.CanvasObject{container.New(layout.NewCustomPaddedLayout(paneInset, paneInset, paneInset+4, paneInset+4), target)}
 		ui.centerHost.Refresh()
 	}
 }
@@ -534,7 +533,7 @@ func (ui *AppUI) showQuickSearchDialog() {
 	}
 
 	content := container.NewBorder(searchEntry, nil, nil, nil, list)
-	d = dialog.NewCustom(ui.tr("Tìm kiếm nhanh", "Quick Search"), ui.tr("Đóng", "Close"), content, ui.win)
+	d = ui.newSheet(ui.tr("Tìm kiếm nhanh", "Quick Search"), content, ui.tr("Đóng", "Close"))
 	d.Resize(fyne.NewSize(560, 400))
 	d.Show()
 }
@@ -565,7 +564,7 @@ func (ui *AppUI) showHistoryDialog() {
 		list.Refresh()
 	})
 	content := container.NewBorder(nil, clearBtn, nil, nil, list)
-	d := dialog.NewCustom(ui.tr("Lịch sử thao tác", "Operation History"), ui.tr("Đóng", "Close"), content, ui.win)
+	d := ui.newSheet(ui.tr("Lịch sử thao tác", "Operation History"), content, ui.tr("Đóng", "Close"))
 	d.Resize(fyne.NewSize(720, 420))
 	d.Show()
 }
@@ -773,9 +772,8 @@ func (ui *AppUI) showSettingsDialog() {
 				copyRecBtn := widget.NewButtonWithIcon(ui.tr("Sao chép Mã khôi phục", "Copy Recovery Key"), theme.ContentCopyIcon(), func() {
 					ui.copySensitive(recCode)
 				})
-				recDlg := dialog.NewCustom(
+				recDlg := ui.newSheet(
 					ui.tr("LƯU MÃ KHÔI PHỤC NÀY NGAY", "SAVE THIS RECOVERY KEY NOW"),
-					ui.tr("Tôi đã lưu", "I Saved It"),
 					container.NewVBox(
 						widget.NewLabel(ui.tr(
 							"Nếu mất Security Key, đây là cách DUY NHẤT để mở khóa Keynix Vault.\nMã chỉ hiện một lần — hãy ghi ra giấy hoặc lưu vào trình quản lý mật khẩu.",
@@ -784,8 +782,7 @@ func (ui *AppUI) showSettingsDialog() {
 						codeView,
 						copyRecBtn,
 					),
-					ui.win,
-				)
+					ui.tr("Tôi đã lưu", "I Saved It"))
 				recDlg.Resize(fyne.NewSize(560, 260))
 				recDlg.Show()
 			})
@@ -823,34 +820,54 @@ func (ui *AppUI) showSettingsDialog() {
 	})
 	setBusy(false)
 
-	hwCard := ui.makeCard(container.NewVBox(
-		ui.makeHeading(ui.tr("Xác thực phần cứng (FIDO2 / YubiKey hmac-secret)", "Hardware 2FA (FIDO2 / YubiKey hmac-secret)"), 14),
+	// Settings are split into tabs so nothing needs scrolling and related options
+	// sit together: General, Encryption, Security.
+	tabPad := func(o fyne.CanvasObject) fyne.CanvasObject {
+		return container.New(layout.NewCustomPaddedLayout(sheetGap, 0, 0, 0), o)
+	}
+
+	general := widget.NewForm(
+		widget.NewFormItem(ui.tr("Giao diện", "Theme"), themeSelect),
+		widget.NewFormItem(ui.tr("Ngôn ngữ", "Language"), langSelect),
+		widget.NewFormItem(ui.tr("Phiên bản", "Version"), versionRow),
+		widget.NewFormItem("", autoUpdateCheck),
+	)
+
+	crypto := widget.NewForm(
+		widget.NewFormItem(ui.tr("Lưu tạm passphrase", "Cache passphrase"), cacheSelect),
+		widget.NewFormItem(ui.tr("Tự xóa Clipboard", "Auto-clear clipboard"), clipSelect),
+		widget.NewFormItem(ui.tr("Mặc định", "Defaults"), container.NewVBox(armorCheck, compCheck)),
+	)
+
+	pwForm := widget.NewForm(
+		widget.NewFormItem(ui.tr("Mật khẩu hiện tại", "Current password"), curPw),
+		widget.NewFormItem(ui.tr("Mật khẩu mới", "New password"), newPw1),
+		widget.NewFormItem(ui.tr("Nhập lại", "Confirm"), newPw2),
+		widget.NewFormItem("", container.NewHBox(changePwBtn)),
+	)
+	hwBox := container.NewVBox(
 		hwStatusLbl,
-		container.NewHBox(scanBtn),
-		devSelect,
+		container.NewBorder(nil, nil, nil, scanBtn, devSelect),
 		hwMasterPwEntry,
 		fidoPinEntry,
 		container.NewHBox(enableHwBtn, disableHwBtn),
-	), nil)
-
-	form := widget.NewForm(
-		widget.NewFormItem(ui.tr("Phiên bản", "Version"), versionRow),
-		widget.NewFormItem("", autoUpdateCheck),
-		widget.NewFormItem(ui.tr("Giao diện", "Theme"), themeSelect),
-		widget.NewFormItem(ui.tr("Ngôn ngữ", "Language"), langSelect),
-		widget.NewFormItem(ui.tr("Tự khóa khi không dùng", "Auto-lock when idle"), lockSelect),
-		widget.NewFormItem(ui.tr("Lưu tạm passphrase", "Cache passphrase"), cacheSelect),
-		widget.NewFormItem(ui.tr("Tự xóa Clipboard", "Auto-clear clipboard"), clipSelect),
-		widget.NewFormItem("", armorCheck),
-		widget.NewFormItem("", compCheck),
-		widget.NewFormItem(ui.tr("Master Password hiện tại", "Current Master Password"), curPw),
-		widget.NewFormItem(ui.tr("Master Password mới", "New Master Password"), newPw1),
-		widget.NewFormItem(ui.tr("Nhập lại mật khẩu mới", "Confirm New Password"), newPw2),
-		widget.NewFormItem("", changePwBtn),
+	)
+	security := container.NewVBox(
+		widget.NewForm(widget.NewFormItem(ui.tr("Tự khóa khi không dùng", "Auto-lock when idle"), lockSelect)),
+		vSpace(sheetGap/2),
+		widget.NewSeparator(),
+		vSpace(sheetGap/2),
+		ui.section("Master Password", pwForm),
 	)
 
-	settingsBody := container.NewVScroll(container.NewVBox(form, widget.NewSeparator(), hwCard))
-	d := dialog.NewCustomConfirm(ui.tr("Cài đặt & Bảo mật", "Settings & Security"), ui.tr("Lưu", "Save"), ui.tr("Hủy", "Cancel"), settingsBody, func(ok bool) {
+	tabs := container.NewAppTabs(
+		container.NewTabItem(ui.tr("Chung", "General"), tabPad(general)),
+		container.NewTabItem(ui.tr("Mã hóa", "Encryption"), tabPad(crypto)),
+		container.NewTabItem(ui.tr("Bảo mật", "Security"), tabPad(security)),
+		container.NewTabItem("FIDO2 2FA", tabPad(hwBox)),
+	)
+
+	d := ui.newConfirmSheet(ui.tr("Cài đặt", "Settings"), ui.tr("Lưu", "Save"), ui.tr("Hủy", "Cancel"), tabs, func(ok bool) {
 		if !ok {
 			return
 		}
@@ -877,8 +894,8 @@ func (ui *AppUI) showSettingsDialog() {
 		ui.appTheme.ForcedVariant = newTheme
 		ui.fyneApp.Settings().SetTheme(ui.appTheme)
 		ui.showMainWorkspace()
-	}, ui.win)
-	d.Resize(fyne.NewSize(620, 680))
+	})
+	d.Resize(fyne.NewSize(600, 560))
 	d.Show()
 }
 

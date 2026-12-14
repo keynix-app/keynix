@@ -176,7 +176,7 @@ func (ui *AppUI) showKeyScanDialog(res keyscan.Result, manual bool) {
 		container.NewVBox(widget.NewSeparator(), container.NewBorder(nil, nil, dontAsk, container.NewHBox(laterBtn, importBtn))),
 		nil, nil, list,
 	)
-	d = dialog.NewCustomWithoutButtons(fmt.Sprintf(ui.tr("Tìm thấy %d khóa trên máy", "%d keys found on this computer"), len(res.Keys)), content, ui.win)
+	d = ui.newSheet(fmt.Sprintf(ui.tr("Tìm thấy %d khóa trên máy", "%d keys found on this computer"), len(res.Keys)), content, "")
 	d.Show()
 }
 
@@ -292,7 +292,7 @@ func (ui *AppUI) showUpdateDialog() {
 		return
 	}
 	info := *ui.updateInfo
-	var d dialog.Dialog
+	var d *sheet
 	download := widget.NewButtonWithIcon(ui.tr("Tải về", "Download"), theme.DownloadIcon(), func() {
 		if u, err := url.Parse(info.Download); err == nil {
 			_ = ui.fyneApp.OpenURL(u)
@@ -315,13 +315,12 @@ func (ui *AppUI) showUpdateDialog() {
 		ui.renderUpdateButton()
 		d.Hide()
 	})
-	body := container.NewVBox(
-		widget.NewForm(
-			widget.NewFormItem(ui.tr("Đang dùng", "Installed"), widget.NewLabel(version.Version)),
-			widget.NewFormItem(ui.tr("Bản mới", "Available"), widget.NewLabelWithStyle(info.Latest.Version(), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
-		),
-		container.NewHBox(skip, notes, download),
+	skip.Importance = widget.LowImportance
+	body := widget.NewForm(
+		widget.NewFormItem(ui.tr("Đang dùng", "Installed"), widget.NewLabel(version.Version)),
+		widget.NewFormItem(ui.tr("Bản mới", "Available"), widget.NewLabelWithStyle(info.Latest.Version(), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
 	)
-	d = dialog.NewCustom(fmt.Sprintf("Keynix %s", info.Latest.Version()), ui.tr("Để sau", "Later"), body, ui.win)
+	d = ui.newSheet(fmt.Sprintf(ui.tr("Có bản Keynix %s", "Keynix %s is available"), info.Latest.Version()), body, ui.tr("Để sau", "Later"), skip, notes, download)
+	d.Resize(fyne.NewSize(520, d.MinSize().Height))
 	d.Show()
 }

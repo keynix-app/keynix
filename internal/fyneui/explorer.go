@@ -148,7 +148,6 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 
 		greeting := container.NewVBox(
 			ui.makeHeading(ui.tr("Gần đây & Liên kết", "Recents & Share Links"), 18.5),
-			ui.makeMutedText(ui.tr("Tải tệp OpenPGP từ URL hoặc mở lại tệp gần đây", "Fetch OpenPGP artifacts from share links or resume recent files"), 12.5),
 		)
 
 		connNames := snap.CloudAuth.ConnectedProviders()
@@ -161,7 +160,7 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 			statusPillText = ui.tr("Sync Active", "Sync Active")
 			statusPillBg = ColorSwatchMint
 		}
-		connDetail := ui.tr("Kết nối bộ nhớ đám mây qua OAuth Loopback", "Connect cloud storage backends via RFC 8252 Loopback OAuth")
+		connDetail := ui.tr("Chưa kết nối", "Not connected")
 		if len(connNames) > 0 {
 			connDetail = fmt.Sprintf("%s: %s • %d %s", ui.tr("Đã kết nối", "Connected"), strings.Join(connNames, ", "), len(snap.Monitored), ui.tr("đang đồng bộ", "synced"))
 		}

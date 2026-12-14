@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/cloud"
@@ -101,7 +102,7 @@ func (ui *AppUI) renderInspector() {
 		nil, nil, nil,
 		container.NewVScroll(body),
 	)
-	ui.inspectorHost.Objects = []fyne.CanvasObject{container.NewStack(minW, container.NewPadded(wrapped))}
+	ui.inspectorHost.Objects = []fyne.CanvasObject{container.NewStack(minW, container.New(layout.NewCustomPaddedLayout(paneInset, paneInset, paneInset, paneInset), wrapped))}
 	ui.inspectorHost.Refresh()
 }
 
@@ -220,7 +221,7 @@ func (ui *AppUI) buildMonitoredItemInspector(m vault.MonitoredItem) fyne.CanvasO
 		container.NewHBox(ui.makePillBadge(statusTxt, statusBg, ColorLightText), ui.makeHeading(truncateMiddle(m.DecryptedName, 22), 14)),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Nguồn", "Source"), m.SourceName), 12),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Loại", "Type"), m.SourceType), 12),
-		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Người nhận", "Recipients"), strings.Join(m.RecipientLabels, ", ")), 11.5),
+		ui.makeMutedWrap(fmt.Sprintf("%s: %s", ui.tr("Người nhận", "Recipients"), strings.Join(m.RecipientLabels, ", "))),
 	), nil)
 
 	editBtn := makePrimaryCTA(ui.tr("Mở trình sửa Workspace", "Open in Editor"), theme.DocumentCreateIcon(), func() {
@@ -269,7 +270,7 @@ func (ui *AppUI) buildKeyItemInspector(k pgp.StoredKey) fyne.CanvasObject {
 func (ui *AppUI) buildBatchQueueInspector() fyne.CanvasObject {
 	headerCard := ui.makeCard(container.NewVBox(
 		ui.makeHeading(ui.tr("Hàng đợi Xử lý Hàng loạt", "Batch Drop & Encrypt Queue"), 13.5),
-		ui.makeMutedText(ui.tr("Kéo thả nhiều tệp vào cửa sổ hoặc chọn tệp để mã hóa / giải mã / ký.", "Drag files into window or pick files to encrypt / decrypt / sign."), 11.5),
+		ui.makeMutedWrap(ui.tr("Kéo thả tệp vào cửa sổ hoặc chọn tệp.", "Drop files on the window or pick them.")),
 	), nil)
 
 	queueInfo := widget.NewLabel(fmt.Sprintf(ui.tr("Đang chọn: %d tệp", "Queued: %d file(s)"), len(ui.batchQueue)))
@@ -424,7 +425,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 		container.NewHBox(armorCheck, compCheck),
 	))
 
-	d := dialog.NewCustomConfirm(ui.tr("Cấu hình Mã hóa OpenPGP", "OpenPGP Encryption Options"), ui.tr("Mã hóa ngay", "Encrypt Now"), ui.tr("Hủy", "Cancel"), body, func(ok bool) {
+	d := ui.newConfirmSheet(ui.tr("Cấu hình Mã hóa OpenPGP", "OpenPGP Encryption Options"), ui.tr("Mã hóa ngay", "Encrypt Now"), ui.tr("Hủy", "Cancel"), body, func(ok bool) {
 		if !ok {
 			return
 		}
@@ -546,7 +547,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 		} else {
 			execute("")
 		}
-	}, ui.win)
+	})
 	d.Resize(fyne.NewSize(560, 500))
 	d.Show()
 }
@@ -621,7 +622,7 @@ func (ui *AppUI) signLocalFile(filePath string) {
 	}
 	sel := widget.NewSelect(opts, nil)
 	sel.SetSelected(opts[0])
-	d := dialog.NewForm(ui.tr("Chọn khóa ký tách rời", "Select Signing Key"), ui.tr("Ký .sig.asc", "Sign .sig.asc"), ui.tr("Hủy", "Cancel"), []*widget.FormItem{
+	d := ui.newFormSheet(ui.tr("Chọn khóa ký tách rời", "Select Signing Key"), ui.tr("Ký .sig.asc", "Sign .sig.asc"), ui.tr("Hủy", "Cancel"), []*widget.FormItem{
 		widget.NewFormItem(ui.tr("Khóa ký", "Signer"), sel),
 	}, func(ok bool) {
 		if !ok {
@@ -651,7 +652,7 @@ func (ui *AppUI) signLocalFile(filePath string) {
 			ui.refreshAll()
 			ui.notify(fmt.Sprintf(ui.tr("Đã tạo chữ ký tách rời %s", "Created detached signature %s"), sigPath))
 		})
-	}, ui.win)
+	})
 	d.Resize(fyne.NewSize(460, 180))
 	d.Show()
 }

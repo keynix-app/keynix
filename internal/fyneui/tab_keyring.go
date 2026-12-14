@@ -245,7 +245,7 @@ func (ui *AppUI) showCreateKeyDialog() {
 	pass1 := widget.NewPasswordEntry()
 	pass2 := widget.NewPasswordEntry()
 
-	d := dialog.NewForm(
+	d := ui.newFormSheet(
 		ui.tr("Tạo cặp khóa OpenPGP mới", "Create OpenPGP Key Pair"),
 		ui.tr("Tạo khóa", "Create"),
 		ui.tr("Hủy", "Cancel"),
@@ -276,9 +276,7 @@ func (ui *AppUI) showCreateKeyDialog() {
 			ui.store.AddHistory("key-create", sk.PrimaryUserID, "success", sk.Algorithm)
 			ui.refreshAll()
 			ui.notify(fmt.Sprintf(ui.tr("Đã tạo khóa %s", "Created key %s"), sk.ID))
-		},
-		ui.win,
-	)
+		})
 	d.Resize(fyne.NewSize(500, 390))
 	d.Show()
 }
@@ -312,7 +310,7 @@ func (ui *AppUI) showImportKeyDialog() {
 	})
 
 	content := container.NewBorder(container.NewHBox(fromFileBtn, fromClipBtn), nil, nil, nil, armoredEntry)
-	d := dialog.NewCustomConfirm(ui.tr("Nhập khóa PGP", "Import PGP Key"), ui.tr("Nhập", "Import"), ui.tr("Hủy", "Cancel"), content, func(ok bool) {
+	d := ui.newConfirmSheet(ui.tr("Nhập khóa PGP", "Import PGP Key"), ui.tr("Nhập", "Import"), ui.tr("Hủy", "Cancel"), content, func(ok bool) {
 		if !ok || strings.TrimSpace(armoredEntry.Text) == "" {
 			return
 		}
@@ -325,7 +323,7 @@ func (ui *AppUI) showImportKeyDialog() {
 		ui.store.AddHistory("key-import", "clipboard", "success", fmt.Sprintf("%d key(s)", len(parsed)))
 		ui.refreshAll()
 		ui.notify(fmt.Sprintf(ui.tr("Đã nhập %d khóa.", "Imported %d key(s)."), len(parsed)))
-	}, ui.win)
+	})
 	d.Resize(fyne.NewSize(580, 380))
 	d.Show()
 }
@@ -347,7 +345,7 @@ func (ui *AppUI) showKeyserverDialog() {
 	searchBtn.Importance = widget.HighImportance
 
 	content := container.NewBorder(container.NewBorder(nil, nil, nil, searchBtn, qEntry), nil, nil, nil, resEntry)
-	d := dialog.NewCustomConfirm("keys.openpgp.org", ui.tr("Nhập khóa này", "Import Found Key"), ui.tr("Đóng", "Close"), content, func(ok bool) {
+	d := ui.newConfirmSheet("keys.openpgp.org", ui.tr("Nhập khóa này", "Import Found Key"), ui.tr("Đóng", "Close"), content, func(ok bool) {
 		if !ok || strings.TrimSpace(resEntry.Text) == "" {
 			return
 		}
@@ -358,7 +356,7 @@ func (ui *AppUI) showKeyserverDialog() {
 		}
 		_ = ui.store.UpsertKeys(parsed)
 		ui.refreshAll()
-	}, ui.win)
+	})
 	d.Resize(fyne.NewSize(600, 420))
 	d.Show()
 }
@@ -428,7 +426,7 @@ func (ui *AppUI) showKeyInspectorDialog(k pgp.StoredKey) {
 			oldP := widget.NewPasswordEntry()
 			newP1 := widget.NewPasswordEntry()
 			newP2 := widget.NewPasswordEntry()
-			dialog.ShowForm(ui.tr("Đổi mật khẩu khóa", "Change Passphrase"), ui.tr("Lưu", "Save"), ui.tr("Hủy", "Cancel"), []*widget.FormItem{
+			ui.newFormSheet(ui.tr("Đổi mật khẩu khóa", "Change Passphrase"), ui.tr("Lưu", "Save"), ui.tr("Hủy", "Cancel"), []*widget.FormItem{
 				widget.NewFormItem(ui.tr("Mật khẩu cũ", "Old Passphrase"), oldP),
 				widget.NewFormItem(ui.tr("Mật khẩu mới", "New Passphrase"), newP1),
 				widget.NewFormItem(ui.tr("Nhập lại", "Confirm"), newP2),
@@ -452,7 +450,7 @@ func (ui *AppUI) showKeyInspectorDialog(k pgp.StoredKey) {
 				ui.store.ClearPassphraseCache()
 				ui.refreshAll()
 				ui.notify(ui.tr("Đã đổi passphrase của khóa.", "Key passphrase changed."))
-			}, ui.win)
+			}).Show()
 		})
 		overview.Add(container.NewHBox(expPrivBtn, chgPassBtn))
 	}
@@ -534,7 +532,7 @@ func (ui *AppUI) showKeyInspectorDialog(k pgp.StoredKey) {
 		container.NewTabItem(ui.tr("Dạng Armored", "Armored"), armBox),
 	)
 
-	d := dialog.NewCustom(ui.tr("Chi tiết chứng chỉ", "Certificate Details"), ui.tr("Đóng", "Close"), tabs, ui.win)
+	d := ui.newSheet(ui.tr("Chi tiết chứng chỉ", "Certificate Details"), tabs, ui.tr("Đóng", "Close"))
 	d.Resize(fyne.NewSize(680, 480))
 	d.Show()
 }
