@@ -1,16 +1,19 @@
 package fyneui
 
 import (
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/keyscan"
 	"github.com/keynix-app/keynix/internal/pgp"
+	"github.com/keynix-app/keynix/internal/update"
 	"github.com/keynix-app/keynix/internal/vault"
 )
 
@@ -72,7 +75,37 @@ func TestDocScreenshots(t *testing.T) {
 		name, lang, variant, nav string
 		after                    func(ui *AppUI)
 	}
-	shots := []shot{
+	shots := []shot{}
+	if os.Getenv("KEYNIX_AUDIT") != "" {
+		// Every screen and dialog, for a layout review (not published).
+		for _, nav := range []string{"home", "local", "google", "dropbox", "monitored", "notepad", "keyring"} {
+			shots = append(shots, shot{"view-" + nav, "en", "light", nav, nil})
+		}
+		dlg := func(name string, f func(ui *AppUI)) shot { return shot{"dlg-" + name, "en", "light", "keyring", f} }
+		shots = append(shots,
+			dlg("settings", func(ui *AppUI) { ui.showSettingsDialog() }),
+			dlg("settings-vi", func(ui *AppUI) { ui.curLang, ui.fallbackLang = "vi", "vi"; ui.showSettingsDialog() }),
+			dlg("settings-crypto", func(ui *AppUI) { ui.showSettingsDialog(); selectOverlayTab(ui, 1) }),
+			dlg("settings-security", func(ui *AppUI) { ui.showSettingsDialog(); selectOverlayTab(ui, 2) }),
+			dlg("settings-2fa", func(ui *AppUI) { ui.showSettingsDialog(); selectOverlayTab(ui, 3) }),
+			dlg("create-key", func(ui *AppUI) { ui.showCreateKeyDialog() }),
+			dlg("import-key", func(ui *AppUI) { ui.showImportKeyDialog() }),
+			dlg("keyserver", func(ui *AppUI) { ui.showKeyserverDialog() }),
+			dlg("key-inspector", func(ui *AppUI) { ui.showKeyInspectorDialog(keys[0]) }),
+			dlg("history", func(ui *AppUI) { ui.showHistoryDialog() }),
+			dlg("quick-search", func(ui *AppUI) { ui.showQuickSearchDialog() }),
+			dlg("encrypt-config", func(ui *AppUI) {
+				ui.showEncryptConfigDialog([]string{filepath.Join(home, "Documents", "budget.xlsx")}, false)
+			}),
+			dlg("update", func(ui *AppUI) {
+				ui.updateInfo = &update.Info{Current: "2.3.1", Available: true,
+					Latest: update.Release{Tag: "v2.4.0", HTMLURL: "https://github.com/keynix-app/keynix/releases/tag/v2.4.0"}}
+				ui.showUpdateDialog()
+			}),
+			shot{"dlg-keyscan", "en", "light", "keyring", nil},
+		)
+	}
+	shots = append(shots, []shot{
 		{"keyring-en-light", "en", "light", "keyring", func(ui *AppUI) { ui.selectKeyInspector(keys[0]) }},
 		{"keyring-vi-dark", "vi", "dark", "keyring", func(ui *AppUI) { ui.selectKeyInspector(keys[1]) }},
 		{"home-en-light", "en", "light", "home", nil},
@@ -86,9 +119,12 @@ func TestDocScreenshots(t *testing.T) {
 				{Key: keys[4], Origin: keyscan.OriginFile, Path: filepath.Join(home, "Documents", "dave.pub")},
 			}}, false)
 		}},
-	}
+	}...)
 
 	for _, sh := range shots {
+		if sh.name == "dlg-keyscan" {
+			continue
+		}
 		t.Run(sh.name, func(t *testing.T) {
 			store, err := vault.NewStore(t.TempDir())
 			if err != nil {
@@ -140,4 +176,19 @@ func TestDocScreenshots(t *testing.T) {
 			}
 		})
 	}
+}
+
+// selectOverlayTab switches the first AppTabs found in the top overlay (an open dialog).
+func selectOverlayTab(ui *AppUI, index int) {
+	top := ui.win.Canvas().Overlays().Top()
+	if top == nil {
+		return
+	}
+	for _, o := range test.LaidOutObjects(top) {
+		if tabs, ok := o.(*container.AppTabs); ok {
+			tabs.SelectIndex(index)
+			return
+		}
+	}
+	fmt.Printf("selectOverlayTab: no AppTabs in %T\n", top)
 }
