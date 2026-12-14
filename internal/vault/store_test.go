@@ -231,3 +231,22 @@ func TestUpdateQuietDoesNotPostponeAutoLock(t *testing.T) {
 		t.Fatal("background write must not count as activity")
 	}
 }
+
+func TestInstanceLockIsExclusive(t *testing.T) {
+	dir := t.TempDir()
+	a, _ := NewStore(dir)
+	b, _ := NewStore(dir)
+	l1, err := a.AcquireInstanceLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AcquireInstanceLock(); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("second instance must be refused, got %v", err)
+	}
+	l1.Release()
+	l2, err := b.AcquireInstanceLock()
+	if err != nil {
+		t.Fatalf("lock must be free after release: %v", err)
+	}
+	l2.Release()
+}

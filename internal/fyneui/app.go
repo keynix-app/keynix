@@ -86,6 +86,27 @@ func Run(store *vault.Store) {
 	w.SetIcon(resAppIcon)
 	w.Resize(fyne.NewSize(1280, 800))
 
+	// One window per vault: a second window would keep its own copy of the vault in
+	// memory and overwrite the first one's changes when saving.
+	lock, err := store.AcquireInstanceLock()
+	if err != nil {
+		msg := err.Error()
+		if errors.Is(err, vault.ErrAlreadyRunning) {
+			msg = "Keynix is already running. Switch to the open Keynix window."
+			if startLang == "vi" {
+				msg = "Keynix đang chạy. Hãy dùng cửa sổ Keynix đang mở."
+			}
+		}
+		w.Resize(fyne.NewSize(420, 160))
+		d := dialog.NewInformation("Keynix", msg, w)
+		d.SetOnClosed(a.Quit)
+		w.SetContent(container.NewStack())
+		d.Show()
+		w.ShowAndRun()
+		return
+	}
+	defer lock.Release()
+
 	ui := &AppUI{
 		fyneApp:        a,
 		win:            w,
@@ -218,7 +239,7 @@ func (ui *AppUI) showRecoveryUnlockDialog() {
 		ui.tr("Hủy", "Cancel"),
 		[]*widget.FormItem{
 			widget.NewFormItem(ui.tr("Mã khôi phục (KNX-...)", "Recovery Key"), codeEntry),
-			widget.NewFormItem(ui.tr("Master Password mới", "New Master Password"), newPw1),
+			widget.NewFormItem(ui.tr("Mật khẩu chính mới", "New Master Password"), newPw1),
 			widget.NewFormItem(ui.tr("Nhập lại mật khẩu mới", "Confirm Password"), newPw2),
 		},
 		func(ok bool) {
@@ -649,7 +670,7 @@ func (ui *AppUI) showSettingsDialog() {
 	newPw1.SetPlaceHolder(fmt.Sprintf(ui.tr("Tối thiểu %d ký tự...", "Minimum %d characters..."), vault.MinPasswordLen))
 	newPw2 := widget.NewPasswordEntry()
 
-	changePwBtn := widget.NewButton(ui.tr("Đổi Master Password", "Change Master Password"), func() {
+	changePwBtn := widget.NewButton(ui.tr("Đổi mật khẩu chính", "Change Master Password"), func() {
 		if newPw1.Text != newPw2.Text {
 			ui.showErr(errors.New(ui.tr("Mật khẩu mới không khớp", "New passwords do not match")))
 			return
@@ -661,14 +682,14 @@ func (ui *AppUI) showSettingsDialog() {
 		curPw.SetText("")
 		newPw1.SetText("")
 		newPw2.SetText("")
-		ui.notify(ui.tr("Đã cập nhật Master Password.", "Master Password updated."))
+		ui.notify(ui.tr("Đã cập nhật mật khẩu chính.", "Master Password updated."))
 	})
 	if hwEnabled {
 		changePwBtn.Disable()
 	}
 
 	// Hardware 2FA (FIDO2 hmac-secret) controls
-	hwStateStr := ui.tr("Chưa bật — chỉ dùng Master Password", "Disabled — Master Password only")
+	hwStateStr := ui.tr("Chưa bật — chỉ dùng mật khẩu chính", "Disabled — Master Password only")
 	if hwEnabled {
 		rec := ui.tr("không", "no")
 		if hasRecovery {
@@ -685,7 +706,7 @@ func (ui *AppUI) showSettingsDialog() {
 	fidoPinEntry := widget.NewPasswordEntry()
 	fidoPinEntry.SetPlaceHolder(ui.tr("PIN của Security Key (nếu có đặt)...", "Security Key PIN (if set)..."))
 	hwMasterPwEntry := widget.NewPasswordEntry()
-	hwMasterPwEntry.SetPlaceHolder(ui.tr("Master Password hiện tại để xác nhận...", "Current Master Password to authorize..."))
+	hwMasterPwEntry.SetPlaceHolder(ui.tr("Mật khẩu chính hiện tại để xác nhận...", "Current Master Password to authorize..."))
 
 	selectedDevPath := func() string {
 		if i := devSelect.SelectedIndex(); i >= 0 && i < len(detectedDevs) {
@@ -740,7 +761,7 @@ func (ui *AppUI) showSettingsDialog() {
 
 	enableHwBtn = widget.NewButtonWithIcon(ui.tr("Bật FIDO2 2FA + tạo Mã khôi phục", "Enable FIDO2 2FA + Recovery Key"), theme.ConfirmIcon(), func() {
 		if hwMasterPwEntry.Text == "" {
-			ui.showErr(errors.New(ui.tr("Nhập Master Password hiện tại để xác nhận", "Enter your current Master Password to authorize")))
+			ui.showErr(errors.New(ui.tr("Nhập mật khẩu chính hiện tại để xác nhận", "Enter your current Master Password to authorize")))
 			return
 		}
 		devPath := selectedDevPath()
@@ -792,7 +813,7 @@ func (ui *AppUI) showSettingsDialog() {
 
 	disableHwBtn = widget.NewButton(ui.tr("Tắt FIDO2 2FA", "Disable FIDO2 2FA"), func() {
 		if hwMasterPwEntry.Text == "" {
-			ui.showErr(errors.New(ui.tr("Nhập Master Password hiện tại để xác nhận", "Enter your current Master Password to authorize")))
+			ui.showErr(errors.New(ui.tr("Nhập mật khẩu chính hiện tại để xác nhận", "Enter your current Master Password to authorize")))
 			return
 		}
 		pw := hwMasterPwEntry.Text
@@ -857,7 +878,7 @@ func (ui *AppUI) showSettingsDialog() {
 		vSpace(sheetGap/2),
 		widget.NewSeparator(),
 		vSpace(sheetGap/2),
-		ui.section("Master Password", pwForm),
+		ui.section(ui.tr("Mật khẩu chính", "Master Password"), pwForm),
 	)
 
 	tabs := container.NewAppTabs(

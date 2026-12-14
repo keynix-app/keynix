@@ -9,7 +9,7 @@ import (
 // errors still translate) to Vietnamese. Keep keys in sync with errors.New calls.
 var viErrors = []struct{ en, vi string }{
 	// vault
-	{"incorrect master password or hardware key mismatch", "Sai Master Password hoặc Security Key không khớp"},
+	{"incorrect master password or hardware key mismatch", "Sai mật khẩu chính hoặc Security Key không khớp"},
 	{"incorrect recovery key", "Sai Mã khôi phục"},
 	{"this vault does not have a recovery key slot", "Vault này không có Mã khôi phục"},
 	{"vault is locked", "Vault đang khóa"},
@@ -79,7 +79,7 @@ func LocalizeError(err error, lang string) string {
 		return msg
 	}
 	if m := minLenRe.FindStringSubmatch(msg); m != nil {
-		return "Master Password phải có ít nhất " + m[1] + " ký tự"
+		return "Mật khẩu chính phải có ít nhất " + m[1] + " ký tự"
 	}
 	for _, e := range viErrors {
 		if strings.Contains(msg, e.en) {

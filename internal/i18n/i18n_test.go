@@ -21,7 +21,7 @@ func TestLocalizeError(t *testing.T) {
 	if got := LocalizeError(wrapped, "vi"); got != "FIDO2 registration failed: Thiết bị này yêu cầu PIN FIDO2" {
 		t.Fatalf("got %q", got)
 	}
-	if got := LocalizeError(errors.New("master password must be at least 10 characters"), "vi"); got != "Master Password phải có ít nhất 10 ký tự" {
+	if got := LocalizeError(errors.New("master password must be at least 10 characters"), "vi"); got != "Mật khẩu chính phải có ít nhất 10 ký tự" {
 		t.Fatalf("got %q", got)
 	}
 	if got := LocalizeError(errors.New("vault is locked"), "en"); got != "vault is locked" {

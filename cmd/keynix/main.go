@@ -92,11 +92,11 @@ func ensureCLIUnlocked(store *vault.Store) {
 	pass := os.Getenv("KEYNIX_VAULT_PASS")
 	if pass == "" {
 		if initialized {
-			pass = readSecret("Master Password: ")
+			pass = readSecret(tr("Mật khẩu chính: ", "Master Password: "))
 		} else {
-			pass = readSecret(fmt.Sprintf(tr("Khởi tạo Keynix Vault — đặt Master Password (tối thiểu %d ký tự): ",
+			pass = readSecret(fmt.Sprintf(tr("Khởi tạo Keynix Vault — đặt mật khẩu chính (tối thiểu %d ký tự): ",
 				"Initialize Keynix Vault — set Master Password (min %d chars): "), vault.MinPasswordLen))
-			if confirm := readSecret(tr("Nhập lại Master Password: ", "Confirm Master Password: ")); confirm != pass {
+			if confirm := readSecret(tr("Nhập lại mật khẩu chính: ", "Confirm Master Password: ")); confirm != pass {
 				fatal(errors.New(tr("mật khẩu xác nhận không khớp", "passwords do not match")))
 			}
 		}
@@ -126,14 +126,14 @@ func ensureCLIUnlocked(store *vault.Store) {
 func runRecover(store *vault.Store, args []string) {
 	fs := flag.NewFlagSet("recover", flag.ExitOnError)
 	code := fs.String("code", "", tr("Mã khôi phục (KNX-XXXX-...)", "Recovery key (KNX-XXXX-...)"))
-	newPass := fs.String("new-pass", "", tr("Master Password mới (để trống để nhập ẩn)", "New Master Password (leave empty to be prompted)"))
+	newPass := fs.String("new-pass", "", tr("Mật khẩu chính mới (để trống để nhập ẩn)", "New Master Password (leave empty to be prompted)"))
 	_ = fs.Parse(args)
 	if *code == "" {
 		fatal(errors.New(tr("cách dùng: keynix recover --code KNX-... [--new-pass MẬT_KHẨU]", "usage: keynix recover --code KNX-... [--new-pass NEW_PASSWORD]")))
 	}
 	pw := *newPass
 	if pw == "" {
-		pw = readSecret(tr("Master Password mới: ", "New Master Password: "))
+		pw = readSecret(tr("Mật khẩu chính mới: ", "New Master Password: "))
 		if readSecret(tr("Nhập lại: ", "Confirm: ")) != pw {
 			fatal(errors.New(tr("mật khẩu xác nhận không khớp", "passwords do not match")))
 		}
@@ -141,7 +141,7 @@ func runRecover(store *vault.Store, args []string) {
 	if err := store.UnlockWithRecoveryKey(*code, pw); err != nil {
 		fatal(err)
 	}
-	fmt.Println(tr("Đã khôi phục vault, gỡ liên kết FIDO2 và lưu Master Password mới.",
+	fmt.Println(tr("Đã khôi phục vault, gỡ liên kết FIDO2 và lưu Mật khẩu chính mới.",
 		"Vault recovered, FIDO2 binding cleared, and new Master Password saved."))
 }
 
@@ -164,7 +164,7 @@ Cách dùng:
   keynix check-update                    Kiểm tra bản mới trên GitHub
 
 Biến môi trường:
-  KEYNIX_VAULT_PASS   Master Password cho script (tiến trình khác có thể đọc được — cẩn thận)
+  KEYNIX_VAULT_PASS   Mật khẩu chính cho script (tiến trình khác có thể đọc được — cẩn thận)
   KEYNIX_FIDO2_PIN    PIN Security Key FIDO2 cho script
   KEYNIX_LANG         vi | en (mặc định theo LANG)
 `)

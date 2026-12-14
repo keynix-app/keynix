@@ -95,7 +95,7 @@ Chạy `make help` để xem mọi target.
 keynix          # hoặc: keynix gui
 ```
 
-Lần đầu chạy, bạn đặt Master Password (tối thiểu 10 ký tự; nên dùng một cụm mật khẩu dài). Có thể
+Lần đầu chạy, bạn đặt mật khẩu chính (tối thiểu 10 ký tự; nên dùng một cụm mật khẩu dài). Có thể
 bật FIDO2 2FA sau trong **Cài đặt → Xác thực phần cứng**; hãy ghi lại Mã khôi phục khi nó hiện ra,
 mã chỉ hiện một lần.
 
@@ -121,7 +121,7 @@ nhiều khóa sẽ báo lỗi. Khi không có `--out`, tệp đầu ra không ba
 
 | Biến | Công dụng |
 |---|---|
-| `KEYNIX_VAULT_PASS` | Master Password cho script không tương tác |
+| `KEYNIX_VAULT_PASS` | Mật khẩu chính cho script không tương tác |
 | `KEYNIX_FIDO2_PIN` | PIN FIDO2 cho script không tương tác |
 | `KEYNIX_LANG` | `vi` hoặc `en`; mặc định theo `LANG` |
 

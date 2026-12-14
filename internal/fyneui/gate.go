@@ -167,7 +167,7 @@ func (ui *AppUI) showVaultGate() {
 		msg.clear()
 		if !initialized {
 			if utf8.RuneCountInString(pass1.Text) < vault.MinPasswordLen {
-				msg.errorText(fmt.Sprintf(ui.tr("Master Password phải có ít nhất %d ký tự.", "The Master Password must be at least %d characters."), vault.MinPasswordLen))
+				msg.errorText(fmt.Sprintf(ui.tr("Mật khẩu chính phải có ít nhất %d ký tự.", "The Master Password must be at least %d characters."), vault.MinPasswordLen))
 				ui.win.Canvas().Focus(pass1)
 				return
 			}
@@ -189,7 +189,7 @@ func (ui *AppUI) showVaultGate() {
 			return
 		}
 		if pass1.Text == "" {
-			msg.errorText(ui.tr("Nhập Master Password.", "Enter your Master Password."))
+			msg.errorText(ui.tr("Nhập mật khẩu chính.", "Enter your Master Password."))
 			ui.win.Canvas().Focus(pass1)
 			return
 		}
@@ -212,7 +212,7 @@ func (ui *AppUI) showVaultGate() {
 			return
 		}
 		if err := ui.store.Unlock(pass1.Text); err != nil {
-			msg.errorText(ui.tr("Sai Master Password.", "Incorrect Master Password."))
+			msg.errorText(ui.tr("Sai mật khẩu chính.", "Incorrect Master Password."))
 			pass1.SetText("")
 			ui.win.Canvas().Focus(pass1)
 			return
@@ -235,11 +235,11 @@ func (ui *AppUI) showVaultGate() {
 	body := []fyne.CanvasObject{pathRow}
 	if !initialized {
 		body = append(body,
-			ui.fieldBlock(ui.tr("Master Password", "Master Password"), pass1),
+			ui.fieldBlock(ui.tr("Mật khẩu chính", "Master Password"), pass1),
 			ui.fieldBlock(ui.tr("Xác nhận mật khẩu", "Confirm password"), pass2),
 		)
 	} else {
-		body = append(body, ui.fieldBlock(ui.tr("Master Password", "Master Password"), pass1))
+		body = append(body, ui.fieldBlock(ui.tr("Mật khẩu chính", "Master Password"), pass1))
 	}
 
 	if initialized && hwEnabled {
