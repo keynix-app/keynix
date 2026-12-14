@@ -30,6 +30,8 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 - **Website / docs:** https://keynix-app.github.io/keynix/
 - **Full technical spec:** [`docs/SPEC.md`](docs/SPEC.md)
 
+<p align="center"><img src="docs/assets/screens/keyring-en-light.png" width="860" alt="Keynix keyring"></p>
+
 ## Features
 
 | Area | What you get |

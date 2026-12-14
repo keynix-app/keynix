@@ -114,6 +114,7 @@ func (ui *AppUI) gateLangSelect() fyne.CanvasObject {
 			if i18n.DisplayName(code) == name && code != ui.lang() {
 				ui.fallbackLang = code
 				ui.curLang = ""
+				ui.gateLangPicked = true
 				ui.showVaultGate()
 				return
 			}

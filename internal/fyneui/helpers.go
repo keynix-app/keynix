@@ -31,6 +31,17 @@ func (ui *AppUI) lang() string {
 
 // syncLang reloads the cached language from the unlocked vault.
 func (ui *AppUI) syncLang() {
+	if ui.gateLangPicked {
+		ui.gateLangPicked = false
+		chosen := i18n.Normalize(ui.fallbackLang)
+		if err := ui.store.UpdateQuiet(func(d *vault.VaultData) error {
+			d.Settings.Language = chosen
+			return nil
+		}); err == nil {
+			ui.curLang = chosen
+			return
+		}
+	}
 	if snap, err := ui.store.Snapshot(); err == nil && snap.Settings.Language != "" {
 		ui.curLang = i18n.Normalize(snap.Settings.Language)
 		ui.fallbackLang = ui.curLang

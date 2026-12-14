@@ -128,6 +128,11 @@ func (t *KeynixTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant)
 			return ColorDarkCard
 		}
 		return ColorLightCard
+	case theme.ColorNameHeaderBackground:
+		if t.isDark(v) {
+			return ColorDarkSubtle
+		}
+		return ColorLightSubtle
 	case theme.ColorNameButton:
 		if v == theme.VariantDark {
 			return ColorDarkSubtle

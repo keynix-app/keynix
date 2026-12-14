@@ -30,6 +30,8 @@ thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) �
 - **Website / tài liệu:** https://keynix-app.github.io/keynix/?lang=vi
 - **Đặc tả kỹ thuật (tiếng Anh):** [`docs/SPEC.md`](docs/SPEC.md)
 
+<p align="center"><img src="docs/assets/screens/keyring-en-light.png" width="860" alt="Kho khóa Keynix"></p>
+
 ## Tính năng
 
 | Mảng | Nội dung |

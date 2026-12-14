@@ -94,7 +94,19 @@
   footer { padding: 40px 0 56px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
 
+  .shot-hero { margin: 8px auto 64px; max-width: 1080px; padding: 0 24px; }
+  .shot-hero img, .shots img { display: block; width: 100%; height: auto; border-radius: 12px;
+    border: 1px solid var(--line); box-shadow: 0 18px 50px rgba(15,17,21,.14); background: var(--surface); }
+  .shots img { aspect-ratio: 16 / 10; object-fit: cover; object-position: top center; }
+  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .shots figure { margin: 0; }
+  .shots a { display: block; transition: transform .15s ease; }
+  .shots a:hover { transform: translateY(-2px); }
+  .shots figcaption { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .shots figcaption b { color: var(--text); font-weight: 600; display: block; }
+  @media (max-width: 900px) { .shots { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 720px) {
+    .shots { grid-template-columns: 1fr; }
     header.nav nav a { display: none; }
     .hero { padding: 56px 0 40px; }
   }
@@ -106,6 +118,7 @@
   <div class="wrap">
     <a class="brand" href="#"><img src="assets/icon.png" alt="">Keynix</a>
     <nav aria-label="Sections" data-i18n-attr="aria-label:nav.aria">
+      <a href="#screens" data-i18n="nav.screens">Screenshots</a>
       <a href="#features" data-i18n="nav.features">Features</a>
       <a href="#security" data-i18n="nav.security">Security</a>
       <a href="#install" data-i18n="nav.install">Install</a>
@@ -129,8 +142,36 @@
       <a class="btn" href="https://github.com/keynix-app/keynix" data-i18n="hero.source">View source</a>
       <a class="btn" href="https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md" data-i18n="hero.spec">Read the spec</a>
     </div>
-    <div class="meta" data-i18n="hero.meta">v2.2.0 · GPL-3.0 · Linux, Windows, macOS · English &amp; Tiếng Việt</div>
+    <div class="meta" data-i18n="hero.meta">v2.3 · GPL-3.0 · Linux, Windows, macOS · English &amp; Tiếng Việt</div>
   </div>
+
+  <div class="shot-hero">
+    <picture>
+      <source srcset="assets/screens/keyring-vi-dark.png" media="(prefers-color-scheme: dark)">
+      <img src="assets/screens/keyring-en-light.png" width="1280" height="800" loading="eager"
+           alt="Keynix keyring: key list, filters and the inspector panel" data-i18n-attr="alt:shot.hero">
+    </picture>
+  </div>
+
+  <section id="screens">
+    <div class="wrap">
+      <h2 data-i18n="shots.title">Screenshots</h2>
+      <div class="shots">
+        <figure><a href="assets/screens/gate-unlock-en-dark.png"><img src="assets/screens/gate-unlock-en-dark.png" loading="lazy" alt="Unlock screen, dark theme" data-i18n-attr="alt:shot.unlock"></a>
+          <figcaption><b data-i18n="shot.unlock.t">Unlock</b><span data-i18n="shot.unlock.d">Master password, dark theme.</span></figcaption></figure>
+        <figure><a href="assets/screens/gate-fido2-vi-light.png"><img src="assets/screens/gate-fido2-vi-light.png" loading="lazy" alt="Unlock with a FIDO2 security key" data-i18n-attr="alt:shot.fido"></a>
+          <figcaption><b data-i18n="shot.fido.t">FIDO2 2FA</b><span data-i18n="shot.fido.d">Password plus a touch on your security key.</span></figcaption></figure>
+        <figure><a href="assets/screens/keyscan-en-light.png"><img src="assets/screens/keyscan-en-light.png" loading="lazy" alt="Import keys found on this computer" data-i18n-attr="alt:shot.scan"></a>
+          <figcaption><b data-i18n="shot.scan.t">Key discovery</b><span data-i18n="shot.scan.d">Finds GnuPG and key files, asks before importing.</span></figcaption></figure>
+        <figure><a href="assets/screens/notepad-en-light.png"><img src="assets/screens/notepad-en-light.png" loading="lazy" alt="Notepad for encrypting and signing text" data-i18n-attr="alt:shot.note"></a>
+          <figcaption><b data-i18n="shot.note.t">Notepad</b><span data-i18n="shot.note.d">Encrypt, sign, decrypt and verify text.</span></figcaption></figure>
+        <figure><a href="assets/screens/keyring-vi-dark.png"><img src="assets/screens/keyring-vi-dark.png" loading="lazy" alt="Keyring in Vietnamese, dark theme" data-i18n-attr="alt:shot.vi"></a>
+          <figcaption><b data-i18n="shot.vi.t">Tiếng Việt</b><span data-i18n="shot.vi.d">Full Vietnamese and English UI.</span></figcaption></figure>
+        <figure><a href="assets/screens/settings-en-light.png"><img src="assets/screens/settings-en-light.png" loading="lazy" alt="Settings and security" data-i18n-attr="alt:shot.set"></a>
+          <figcaption><b data-i18n="shot.set.t">Settings</b><span data-i18n="shot.set.d">Auto-lock, clipboard, updates, 2FA.</span></figcaption></figure>
+      </div>
+    </div>
+  </section>
 
   <section id="features">
     <div class="wrap">
@@ -170,25 +211,31 @@
   <section id="install">
     <div class="wrap">
       <h2 data-i18n="inst.title">Install</h2>
-      <p class="lead" data-i18n="inst.lead">Grab a build from Releases, or build from source with Go 1.26+.</p>
+      <p class="lead" data-i18n="inst.lead">Download an installer from Releases (.deb, .rpm, .msi, .exe, .dmg), or build from source with Go 1.26+.</p>
       <div class="tabs" role="tablist" aria-label="Platform">
-        <button role="tab" id="t-deb" aria-controls="p-deb" aria-selected="true">Debian / Ubuntu</button>
+        <button role="tab" id="t-deb" aria-controls="p-deb" aria-selected="true">Linux</button>
+        <button role="tab" id="t-win" aria-controls="p-win" aria-selected="false" tabindex="-1">Windows</button>
+        <button role="tab" id="t-mac" aria-controls="p-mac" aria-selected="false" tabindex="-1">macOS</button>
         <button role="tab" id="t-src" aria-controls="p-src" aria-selected="false" tabindex="-1" data-i18n="inst.src">From source</button>
-        <button role="tab" id="t-x" aria-controls="p-x" aria-selected="false" tabindex="-1">Windows / macOS</button>
       </div>
 <div role="tabpanel" id="p-deb" aria-labelledby="t-deb"><pre><span class="c" data-i18n="c.deb"># includes .desktop entry, icon and FIDO2 udev rules</span>
-sudo dpkg -i keynix_2.2.0_amd64.deb
+sudo apt install ./keynix_*_amd64.deb      <span class="c"># Debian / Ubuntu</span>
+sudo dnf install ./keynix-*.x86_64.rpm     <span class="c"># Fedora / RHEL / openSUSE</span>
 keynix</pre></div>
+<div role="tabpanel" id="p-win" aria-labelledby="t-win" hidden><pre><span class="c" data-i18n="c.msi"># installer: Program Files + Start menu</span>
+keynix-*-windows-amd64.msi
+<span class="c" data-i18n="c.portable"># or portable, no install</span>
+keynix-*-windows-amd64.exe</pre></div>
+<div role="tabpanel" id="p-mac" aria-labelledby="t-mac" hidden><pre><span class="c" data-i18n="c.dmg"># open the .dmg and drag Keynix to Applications</span>
+keynix-*-darwin-arm64.dmg    <span class="c"># Apple Silicon</span>
+keynix-*-darwin-amd64.dmg    <span class="c"># Intel</span></pre></div>
 <div role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/keynix-app/keynix.git
 cd keynix
 make test              <span class="c" data-i18n="c.test"># go vet + unit tests</span>
 make build             <span class="c"># bin/keynix (Wayland)</span>
 make linux-x11         <span class="c" data-i18n="c.x11"># or X11</span>
-make install-desktop   <span class="c" data-i18n="c.desk"># taskbar icon + menu entry</span></pre></div>
-<div role="tabpanel" id="p-x" aria-labelledby="t-x" hidden><pre>make windows           <span class="c" data-i18n="c.win"># mingw-w64 or fyne-cross</span>
-make darwin-arm64      <span class="c"># Apple Silicon</span>
-make darwin-amd64      <span class="c"># Intel</span>
-make fyne-cross-all    <span class="c" data-i18n="c.all"># everything via Docker</span></pre></div>
+make install-desktop   <span class="c" data-i18n="c.desk"># taskbar icon + menu entry</span>
+make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span></pre></div>
     </div>
   </section>
 
@@ -231,11 +278,22 @@ make fyne-cross-all    <span class="c" data-i18n="c.all"># everything via Docker
     "doc.title": "Keynix — Trình quản lý khóa & mã hóa",
     "doc.desc": "Keynix: ứng dụng desktop quản lý OpenPGP với vault Argon2id + AES-256-GCM và 2FA phần cứng FIDO2. Tiếng Việt và tiếng Anh.",
     "nav.aria": "Mục lục",
+    "nav.screens": "Ảnh chụp",
+    "shots.title": "Ảnh chụp màn hình",
+    "shot.hero": "Kho khóa Keynix: danh sách khóa, bộ lọc và bảng chi tiết",
+    "shot.unlock": "Màn hình mở khóa, giao diện tối", "shot.unlock.t": "Mở khóa", "shot.unlock.d": "Master password, giao diện tối.",
+    "shot.fido": "Mở khóa bằng Security Key FIDO2", "shot.fido.t": "2FA FIDO2", "shot.fido.d": "Mật khẩu cộng một lần chạm Security Key.",
+    "shot.scan": "Nhập khóa tìm thấy trên máy", "shot.scan.t": "Tìm khóa có sẵn", "shot.scan.d": "Tìm trong GnuPG và file khóa, hỏi trước khi nhập.",
+    "shot.note": "Notepad mã hóa và ký văn bản", "shot.note.t": "Notepad", "shot.note.d": "Mã hóa, ký, giải mã và xác minh văn bản.",
+    "shot.vi": "Kho khóa tiếng Việt, giao diện tối", "shot.vi.t": "Tiếng Việt", "shot.vi.d": "Giao diện tiếng Việt và tiếng Anh đầy đủ.",
+    "shot.set": "Cài đặt và bảo mật", "shot.set.t": "Cài đặt", "shot.set.d": "Tự khóa, clipboard, cập nhật, 2FA.",
+    "c.msi": "# bộ cài: Program Files + menu Start", "c.portable": "# hoặc bản chạy ngay, không cần cài",
+    "c.dmg": "# mở file .dmg rồi kéo Keynix vào Applications",
     "nav.features": "Tính năng", "nav.security": "Bảo mật", "nav.install": "Cài đặt",
     "hero.title": "Khóa và tệp OpenPGP của bạn,<br>trong một vault mã hóa.",
     "hero.lead": "Keynix là ứng dụng desktop và CLI để mã hóa, giải mã và ký tệp — trên máy, Google Drive hay Dropbox — có thể bật thêm 2FA phần cứng FIDO2.",
     "hero.download": "Tải về", "hero.source": "Xem mã nguồn", "hero.spec": "Đọc đặc tả",
-    "hero.meta": "v2.2.0 · GPL-3.0 · Linux, Windows, macOS · English & Tiếng Việt",
+    "hero.meta": "v2.3 · GPL-3.0 · Linux, Windows, macOS · English & Tiếng Việt",
     "features.title": "Tính năng",
     "features.lead": "Không gian làm việc OpenPGP gọn gàng với vault được gia cố, trong một tệp chạy duy nhất.",
     "f1.t": "Kho khóa OpenPGP", "f1.d": "Tạo khóa Ed25519 hoặc RSA, nhập từ tệp, clipboard hoặc keys.openpgp.org, xem khóa con và chứng thực, chứng thực khóa người khác.",
@@ -253,7 +311,7 @@ make fyne-cross-all    <span class="c" data-i18n="c.all"># everything via Docker
     "s3.t": "Mở khóa dữ liệu", "s3.d": "Giải mã có xác thực AES-256-GCM",
     "s4.t": "Mở vault", "s4.d": "Khóa, token và tệp chỉ giải mã trong bộ nhớ; tự khóa lại khi không dùng",
     "sec.note": "Keynix chưa được kiểm định độc lập. Ứng dụng bảo vệ vault đang khóa trước việc bị đánh cắp và dò mật khẩu ngoại tuyến; không thể chống mã độc chạy dưới tài khoản của bạn khi vault đang mở. Xem <a href=\"https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md#7-security-model\">mô hình bảo mật</a>.",
-    "inst.title": "Cài đặt", "inst.lead": "Tải bản dựng ở mục Releases, hoặc tự build bằng Go 1.26+.", "inst.src": "Từ mã nguồn",
+    "inst.title": "Cài đặt", "inst.lead": "Tải bộ cài ở mục Releases (.deb, .rpm, .msi, .exe, .dmg), hoặc tự build bằng Go 1.26+.", "inst.src": "Từ mã nguồn",
     "c.deb": "# gồm mục .desktop, icon và udev rules cho FIDO2", "c.test": "# go vet + unit test",
     "c.x11": "# hoặc X11", "c.desk": "# icon taskbar + mục menu", "c.win": "# mingw-w64 hoặc fyne-cross", "c.all": "# tất cả qua Docker",
     "cli.title": "Dòng lệnh",

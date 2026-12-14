@@ -30,6 +30,7 @@ type AppUI struct {
 	store          *vault.Store
 	appTheme       *KeynixTheme
 	fallbackLang   string
+	gateLangPicked bool // language changed on the unlock screen; saved after unlock
 	curLang        string
 	statusLabel    *widget.Label
 	clipClearToken int64
