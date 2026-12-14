@@ -6,7 +6,8 @@
 
 <p align="center">
   <b>Secure Key &amp; Encryption Manager</b><br>
-  Pure-Go desktop app + CLI for OpenPGP files, keyrings and an encrypted local vault.
+  Pure-Go desktop app + CLI for OpenPGP files, keyrings and an encrypted local vault.<br>
+  <sub>Copyright © 2026 Ocean / keynix-app · <a href="LICENSE">GPL-3.0</a></sub>
 </p>
 
 <p align="center">
@@ -151,4 +152,6 @@ GitHub Security Advisories rather than public issues.
 
 ## License
 
-[GPL-3.0](LICENSE).
+Copyright © 2026 Ocean / keynix-app.
+
+Keynix is free software under the [GNU GPL v3](LICENSE): you may use, study, modify and share it, as long as derivatives stay open under the same license. It comes with no warranty.
