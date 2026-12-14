@@ -14,10 +14,12 @@ import (
 	"github.com/keynix-app/keynix/internal/hwkey"
 	"github.com/keynix-app/keynix/internal/i18n"
 	"github.com/keynix-app/keynix/internal/vault"
-	"github.com/keynix-app/keynix/internal/version"
 )
 
-const gateCardWidth float32 = 440
+const (
+	gateCardWidth float32 = 380
+	gateGap       float32 = 20 // between the brand block and the fields
+)
 
 // gateMessage is an inline message line that takes no space while empty.
 type gateMessage struct {
@@ -62,44 +64,11 @@ func (m *gateMessage) errorText(text string) {
 	m.show(theme.ErrorIcon(), widget.DangerImportance, text, false)
 }
 
-// fieldBlock stacks a bold caption tightly above an input, the way desktop password managers do.
-func (ui *AppUI) fieldBlock(caption string, input fyne.CanvasObject) fyne.CanvasObject {
-	_, _, _, _, textCol, _ := ui.paletteColors()
-	capText := canvas.NewText(caption, textCol)
-	capText.TextSize = 12.5
-	capText.TextStyle = fyne.TextStyle{Bold: true}
-	// Indent the caption by the entry's inner padding so it lines up with the typed text.
-	indent := canvas.NewRectangle(color.Transparent)
-	indent.SetMinSize(fyne.NewSize(theme.InnerPadding()-theme.Padding(), 0))
-	return container.NewVBox(container.NewHBox(indent, capText), input)
-}
-
 // vSpace is a fixed vertical gap.
 func vSpace(h float32) fyne.CanvasObject {
 	r := canvas.NewRectangle(color.Transparent)
 	r.SetMinSize(fyne.NewSize(0, h))
 	return r
-}
-
-// gateHeader is the branded banner at the top of the unlock card: logo, product name, action.
-func (ui *AppUI) gateHeader(action string) fyne.CanvasObject {
-	tint := ColorTintLight
-	if ui.currentIsDark() {
-		tint = ColorTintDark
-	}
-	band := canvas.NewRectangle(tint)
-	band.CornerRadius = 10
-
-	logo := canvas.NewImageFromResource(resAppIcon)
-	logo.FillMode = canvas.ImageFillContain
-	logo.SetMinSize(fyne.NewSize(56, 56))
-
-	name := ui.makeHeading("Keynix", 22)
-	sub := ui.makeMutedText(action, 13.5)
-	text := container.NewVBox(layout.NewSpacer(), name, sub, layout.NewSpacer())
-
-	row := container.NewBorder(nil, nil, container.NewCenter(logo), nil, container.NewPadded(text))
-	return container.NewStack(band, container.NewPadded(container.NewPadded(row)))
 }
 
 // gateLangSelect is a compact language switcher for the unlock screen.
@@ -130,7 +99,7 @@ func (ui *AppUI) showVaultGate() {
 		ui.showMainWorkspace()
 		return
 	}
-	hwEnabled, hwLabel, hasRecovery := ui.store.RequiresHardwareKey()
+	hwEnabled, _, hasRecovery := ui.store.RequiresHardwareKey()
 
 	msg := newGateMessage()
 
@@ -140,14 +109,11 @@ func (ui *AppUI) showVaultGate() {
 	// Create screen: optionally protect the new vault with a FIDO2 key from the start.
 	useKey := widget.NewCheck(ui.tr("Thêm Security Key (FIDO2)", "Add a Security Key (FIDO2)"), nil)
 
-	action := ui.tr("Mở khóa vault", "Unlock your vault")
 	btnText := ui.tr("Mở khóa", "Unlock")
 	btnIcon := theme.LoginIcon()
 	if !initialized {
-		action = ui.tr("Tạo vault mới", "Create a new vault")
 		btnText = ui.tr("Tạo vault", "Create vault")
 		btnIcon = theme.ConfirmIcon()
-		pass1.SetPlaceHolder(fmt.Sprintf(ui.tr("Tối thiểu %d ký tự", "At least %d characters"), vault.MinPasswordLen))
 	} else if hwEnabled {
 		btnText = ui.tr("Mở khóa & chạm Security Key", "Unlock & touch Security Key")
 		btnIcon = theme.ConfirmIcon()
@@ -234,81 +200,74 @@ func (ui *AppUI) showVaultGate() {
 	btnSizer := canvas.NewRectangle(color.Transparent)
 	btnSizer.SetMinSize(fyne.NewSize(0, 42))
 
-	// Vault location line (like the database path under the title in password managers).
-	vaultPath := truncateMiddle(ui.store.BaseDir()+"/vault.enc", 52)
-	pathRow := container.NewHBox(widget.NewIcon(theme.FolderIcon()), ui.makeMutedText(vaultPath, 12))
-
-	body := []fyne.CanvasObject{pathRow}
+	// Minimal layout: logo + name, the fields (placeholders instead of captions), one
+	// primary button, and a small row for language / recovery. No secondary text.
+	pinEntry.SetPlaceHolder(ui.tr("PIN Security Key (nếu có)", "Security Key PIN (if set)"))
+	var fields []fyne.CanvasObject
 	if !initialized {
-		body = append(body,
-			ui.fieldBlock(ui.tr("Mật khẩu chính", "Master Password"), pass1),
-			ui.fieldBlock(ui.tr("Xác nhận mật khẩu", "Confirm password"), pass2),
-		)
-		pinBlock := ui.fieldBlock(ui.tr("PIN (nếu có)", "PIN (if set)"), pinEntry)
-		pinBlock.Hide()
+		pass1.SetPlaceHolder(fmt.Sprintf(ui.tr("Mật khẩu chính (tối thiểu %d ký tự)", "Master Password (%d+ characters)"), vault.MinPasswordLen))
+		pass2.SetPlaceHolder(ui.tr("Nhập lại mật khẩu", "Confirm password"))
+		pinEntry.Hide()
 		useKey.OnChanged = func(on bool) {
 			if on {
-				pinBlock.Show()
+				pinEntry.Show()
 				submitBtn.SetText(ui.tr("Tạo vault & chạm Security Key", "Create vault & touch Security Key"))
 			} else {
-				pinBlock.Hide()
+				pinEntry.Hide()
 				submitBtn.SetText(btnText)
 			}
-			ui.win.Content().Refresh() // re-layout the card for the shown/hidden PIN field
+			ui.win.Content().Refresh() // re-layout for the shown/hidden PIN field
 		}
-		body = append(body, ui.makeCard(container.NewVBox(
-			container.NewHBox(widget.NewIcon(resKeyIcon), useKey),
-			pinBlock,
-		), nil))
+		fields = append(fields, pass1, pass2, useKey, pinEntry)
 	} else {
-		body = append(body, ui.fieldBlock(ui.tr("Mật khẩu chính", "Master Password"), pass1))
+		pass1.SetPlaceHolder(ui.tr("Mật khẩu chính", "Master Password"))
+		fields = append(fields, pass1)
+		if hwEnabled {
+			fields = append(fields, pinEntry)
+		}
 	}
 
-	if initialized && hwEnabled {
-		keyCard := ui.makeCard(container.NewVBox(
-			container.NewHBox(widget.NewIcon(resKeyIcon),
-				widget.NewLabelWithStyle(ui.tr("Security Key FIDO2", "FIDO2 Security Key"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-				layout.NewSpacer(), ui.makeMutedText(hwLabel, 12)),
-			ui.fieldBlock(ui.tr("PIN (nếu có)", "PIN (if set)"), pinEntry),
-		), nil)
-		body = append(body, keyCard)
-	}
+	logo := canvas.NewImageFromResource(resAppIcon)
+	logo.FillMode = canvas.ImageFillContain
+	logo.SetMinSize(fyne.NewSize(64, 64))
+	name := ui.makeHeading("Keynix", 22)
+	name.Alignment = fyne.TextAlignCenter
 
-	body = append(body, msg.box, vSpace(6), container.NewStack(btnSizer, submitBtn))
-
-	footerRight := fyne.CanvasObject(layout.NewSpacer())
+	links := []fyne.CanvasObject{layout.NewSpacer(), ui.gateLangSelect()}
 	if initialized && hasRecovery {
 		recBtn := widget.NewButton(ui.tr("Mất Security Key?", "Lost your Security Key?"), ui.showRecoveryUnlockDialog)
 		recBtn.Importance = widget.LowImportance
-		footerRight = recBtn
+		links = append(links, recBtn)
 	}
-	footer := container.NewPadded(container.NewBorder(nil, nil, ui.gateLangSelect(), footerRight))
+	links = append(links, layout.NewSpacer())
 
 	content := container.NewVBox(
-		ui.gateHeader(action),
-		container.NewPadded(container.NewVBox(body...)),
-		widget.NewSeparator(),
-		footer,
+		container.NewCenter(logo),
+		name,
+		vSpace(gateGap),
+		container.NewVBox(fields...),
+		msg.box,
+		vSpace(4),
+		container.NewStack(btnSizer, submitBtn),
+		vSpace(4),
+		container.NewHBox(links...),
 	)
 
 	_, cardBg, _, borderCol, _, _ := ui.paletteColors()
 	cardBgRect := canvas.NewRectangle(cardBg)
-	cardBgRect.CornerRadius = 12
+	cardBgRect.CornerRadius = 14
 	cardBgRect.StrokeColor = borderCol
 	cardBgRect.StrokeWidth = 1
 	widthSizer := canvas.NewRectangle(color.Transparent)
 	widthSizer.SetMinSize(fyne.NewSize(gateCardWidth, 0))
-	card := container.NewStack(widthSizer, cardBgRect, container.NewPadded(container.NewPadded(content)))
-
-	ver := ui.makeMutedText("Keynix "+version.Version, 11.5)
-	ver.Alignment = fyne.TextAlignCenter
+	inset := container.New(layout.NewCustomPaddedLayout(28, 16, 28, 28), content)
+	card := container.NewStack(widthSizer, cardBgRect, inset)
 
 	pageBg := canvas.NewRectangle(ColorLightSidebar)
 	if ui.currentIsDark() {
 		pageBg.FillColor = ColorDarkCanvas
 	}
-	column := container.NewVBox(card, container.NewCenter(ver))
-	ui.win.SetContent(container.NewStack(pageBg, container.NewCenter(column)))
+	ui.win.SetContent(container.NewStack(pageBg, container.NewCenter(card)))
 	ui.win.Canvas().Focus(pass1)
 }
 
