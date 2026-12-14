@@ -261,6 +261,7 @@ func (ui *AppUI) showRecoveryUnlockDialog() {
 }
 
 func (ui *AppUI) showMainWorkspace() {
+	ui.win.SetPadded(true) // the unlock screen turns window padding off
 	ui.syncLang()
 	ui.store.Touch()
 	if snap, err := ui.store.Snapshot(); err == nil && snap.Settings.Theme != "" && snap.Settings.Theme != "system" {

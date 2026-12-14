@@ -263,6 +263,7 @@ func (ui *AppUI) showVaultGate() {
 	inset := container.New(layout.NewCustomPaddedLayout(28, 16, 28, 28), content)
 	card := container.NewStack(widthSizer, cardBgRect, inset)
 
+	ui.win.SetPadded(false) // the backdrop runs to the window edges
 	ui.win.SetContent(container.NewStack(ui.gateBackground(), container.NewCenter(card)))
 	ui.win.Canvas().Focus(pass1)
 }
