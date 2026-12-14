@@ -163,3 +163,32 @@ func (ui *AppUI) section(title string, content fyne.CanvasObject) fyne.CanvasObj
 	h.TextSize = 14
 	return container.NewVBox(h, content)
 }
+
+// showRecoveryKeySheet shows a newly created Recovery Key once. It can only be closed
+// with "I saved it" (not Escape), so the code is not dismissed by accident.
+func (ui *AppUI) showRecoveryKeySheet(code string, onDone func()) {
+	codeView := widget.NewLabelWithStyle(code, fyne.TextAlignLeading, fyne.TextStyle{Monospace: true, Bold: true})
+	codeView.Selectable = true
+	copyBtn := widget.NewButtonWithIcon(ui.tr("Sao chép", "Copy"), theme.ContentCopyIcon(), func() {
+		ui.copySensitive(code)
+	})
+	note := widget.NewLabel(ui.tr(
+		"Dùng mã này để mở vault nếu mất Security Key. Mã chỉ hiện một lần.",
+		"Use this code to open the vault if you lose your Security Key. It is shown only once.",
+	))
+	note.Wrapping = fyne.TextWrapWord
+
+	var s *sheet
+	done := widget.NewButtonWithIcon(ui.tr("Tôi đã lưu", "I saved it"), theme.ConfirmIcon(), func() {
+		s.Hide()
+		if onDone != nil {
+			onDone()
+		}
+	})
+	done.Importance = widget.HighImportance
+	s = ui.newSheet(ui.tr("Lưu Mã khôi phục", "Save your Recovery Key"),
+		container.NewVBox(note, ui.makeCard(container.NewBorder(nil, nil, nil, copyBtn, codeView), nil)), "", done)
+	s.Resize(fyne.NewSize(560, s.MinSize().Height))
+	s.Show()
+	s.canvas.SetOnTypedKey(s.prevKey) // Escape must not close it
+}

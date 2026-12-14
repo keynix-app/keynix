@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/hwkey"
 	"github.com/keynix-app/keynix/internal/i18n"
 	"github.com/keynix-app/keynix/internal/vault"
 	"github.com/keynix-app/keynix/internal/version"
@@ -136,6 +137,8 @@ func (ui *AppUI) showVaultGate() {
 	pass1 := widget.NewPasswordEntry()
 	pass2 := widget.NewPasswordEntry()
 	pinEntry := widget.NewPasswordEntry()
+	// Create screen: optionally protect the new vault with a FIDO2 key from the start.
+	useKey := widget.NewCheck(ui.tr("Thêm Security Key (FIDO2)", "Add a Security Key (FIDO2)"), nil)
 
 	action := ui.tr("Mở khóa vault", "Unlock your vault")
 	btnText := ui.tr("Mở khóa", "Unlock")
@@ -155,11 +158,15 @@ func (ui *AppUI) showVaultGate() {
 		if busy {
 			submitBtn.Disable()
 			pass1.Disable()
+			pass2.Disable()
 			pinEntry.Disable()
+			useKey.Disable()
 		} else {
 			submitBtn.Enable()
 			pass1.Enable()
+			pass2.Enable()
 			pinEntry.Enable()
+			useKey.Enable()
 		}
 	}
 
@@ -176,15 +183,14 @@ func (ui *AppUI) showVaultGate() {
 				ui.win.Canvas().Focus(pass2)
 				return
 			}
-			if err := ui.store.Setup(pass1.Text); err != nil {
+			if useKey.Checked {
+				ui.createVaultWithKey(pass1.Text, pinEntry.Text, msg, setBusy)
+				return
+			}
+			if err := ui.createVault(pass1.Text); err != nil {
 				msg.errorText(i18n.LocalizeError(err, ui.lang()))
 				return
 			}
-			chosen := ui.lang()
-			_ = ui.store.Update(func(d *vault.VaultData) error {
-				d.Settings.Language = chosen
-				return nil
-			})
 			ui.showMainWorkspace()
 			return
 		}
@@ -238,6 +244,22 @@ func (ui *AppUI) showVaultGate() {
 			ui.fieldBlock(ui.tr("Mật khẩu chính", "Master Password"), pass1),
 			ui.fieldBlock(ui.tr("Xác nhận mật khẩu", "Confirm password"), pass2),
 		)
+		pinBlock := ui.fieldBlock(ui.tr("PIN (nếu có)", "PIN (if set)"), pinEntry)
+		pinBlock.Hide()
+		useKey.OnChanged = func(on bool) {
+			if on {
+				pinBlock.Show()
+				submitBtn.SetText(ui.tr("Tạo vault & chạm Security Key", "Create vault & touch Security Key"))
+			} else {
+				pinBlock.Hide()
+				submitBtn.SetText(btnText)
+			}
+			ui.win.Content().Refresh() // re-layout the card for the shown/hidden PIN field
+		}
+		body = append(body, ui.makeCard(container.NewVBox(
+			container.NewHBox(widget.NewIcon(resKeyIcon), useKey),
+			pinBlock,
+		), nil))
 	} else {
 		body = append(body, ui.fieldBlock(ui.tr("Mật khẩu chính", "Master Password"), pass1))
 	}
@@ -288,4 +310,62 @@ func (ui *AppUI) showVaultGate() {
 	column := container.NewVBox(card, container.NewCenter(ver))
 	ui.win.SetContent(container.NewStack(pageBg, container.NewCenter(column)))
 	ui.win.Canvas().Focus(pass1)
+}
+
+// createVault creates a password-only vault and keeps the language chosen on screen.
+func (ui *AppUI) createVault(password string) error {
+	if err := ui.store.Setup(password); err != nil {
+		return err
+	}
+	chosen := ui.lang()
+	return ui.store.Update(func(d *vault.VaultData) error {
+		d.Settings.Language = chosen
+		return nil
+	})
+}
+
+// createVaultWithKey enrolls a FIDO2 key first and only then creates the vault, so a
+// missing key or a cancelled touch leaves nothing half-made. The Recovery Key is shown
+// before entering the workspace.
+func (ui *AppUI) createVaultWithKey(password, pin string, msg *gateMessage, setBusy func(bool)) {
+	devs, err := hwkey.EnumerateDevices()
+	devPath := ""
+	for _, d := range devs {
+		if d.SupportsHMACSecret {
+			devPath = d.Path
+			break
+		}
+	}
+	if err != nil || devPath == "" {
+		msg.errorText(ui.tr(
+			"Không tìm thấy Security Key hỗ trợ FIDO2 hmac-secret. Cắm khóa vào rồi thử lại, hoặc bỏ chọn để chỉ dùng mật khẩu.",
+			"No FIDO2 Security Key with hmac-secret found. Plug one in and try again, or untick the option to use a password only."))
+		return
+	}
+	msg.show(theme.InfoIcon(), widget.MediumImportance,
+		ui.tr("Chạm vào Security Key khi đèn nháy…", "Touch your Security Key when it blinks…"), true)
+	setBusy(true)
+	go func() {
+		enrolled, eErr := hwkey.EnrollHMACSecret(devPath, hwkey.DefaultRPID, "Keynix Vault", pin)
+		fyne.Do(func() {
+			if eErr != nil {
+				setBusy(false)
+				msg.errorText(i18n.LocalizeError(eErr, ui.lang()))
+				return
+			}
+			if err := ui.createVault(password); err != nil {
+				setBusy(false)
+				msg.errorText(i18n.LocalizeError(err, ui.lang()))
+				return
+			}
+			code, err := ui.store.EnableHardware2FA(password, enrolled)
+			if err != nil {
+				// The vault exists with the password; 2FA can be added later in Settings.
+				ui.showMainWorkspace()
+				ui.showErr(err)
+				return
+			}
+			ui.showRecoveryKeySheet(code, ui.showMainWorkspace)
+		})
+	}()
 }

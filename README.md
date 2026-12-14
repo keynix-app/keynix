@@ -95,9 +95,10 @@ Run `make help` for every target.
 keynix          # or: keynix gui
 ```
 
-On first launch you set a Master Password (min. 10 characters; a long passphrase is strongly
-recommended). FIDO2 2FA can be enabled later under **Settings → Hardware 2FA**; write the Recovery
-Key down when it is shown, it is displayed only once.
+On first launch you set a Master Password (min. 16 characters; a long passphrase is strongly
+recommended). To protect the vault with a FIDO2 security key from the start, tick **Add a Security
+Key (FIDO2)** on that screen; you can also enable it later under **Settings → FIDO2 2FA**. Write the
+Recovery Key down when it is shown, it is displayed only once.
 
 ### CLI
 

@@ -95,9 +95,9 @@ Chạy `make help` để xem mọi target.
 keynix          # hoặc: keynix gui
 ```
 
-Lần đầu chạy, bạn đặt mật khẩu chính (tối thiểu 10 ký tự; nên dùng một cụm mật khẩu dài). Có thể
-bật FIDO2 2FA sau trong **Cài đặt → Xác thực phần cứng**; hãy ghi lại Mã khôi phục khi nó hiện ra,
-mã chỉ hiện một lần.
+Lần đầu chạy, bạn đặt mật khẩu chính (tối thiểu 16 ký tự; nên dùng một cụm mật khẩu dài). Có thể
+tích **Thêm Security Key (FIDO2)** ngay trên màn đó để bảo vệ vault bằng khóa FIDO2 từ đầu, hoặc bật
+sau trong **Cài đặt → FIDO2 2FA**. Hãy ghi lại Mã khôi phục khi nó hiện ra, mã chỉ hiện một lần.
 
 ### CLI
 

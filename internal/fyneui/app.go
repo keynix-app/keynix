@@ -788,24 +788,7 @@ func (ui *AppUI) showSettingsDialog() {
 				hwMasterPwEntry.SetText("")
 				fidoPinEntry.SetText("")
 				hwStatusLbl.SetText(ui.tr("Đã bật FIDO2 2FA.", "FIDO2 2FA enabled."))
-				codeView := widget.NewEntry()
-				codeView.SetText(recCode)
-				copyRecBtn := widget.NewButtonWithIcon(ui.tr("Sao chép Mã khôi phục", "Copy Recovery Key"), theme.ContentCopyIcon(), func() {
-					ui.copySensitive(recCode)
-				})
-				recDlg := ui.newSheet(
-					ui.tr("LƯU MÃ KHÔI PHỤC NÀY NGAY", "SAVE THIS RECOVERY KEY NOW"),
-					container.NewVBox(
-						widget.NewLabel(ui.tr(
-							"Nếu mất Security Key, đây là cách DUY NHẤT để mở khóa Keynix Vault.\nMã chỉ hiện một lần — hãy ghi ra giấy hoặc lưu vào trình quản lý mật khẩu.",
-							"If your Security Key is ever lost, this is the ONLY way to recover your vault.\nIt is shown once — write it down or store it in a password manager.",
-						)),
-						codeView,
-						copyRecBtn,
-					),
-					ui.tr("Tôi đã lưu", "I Saved It"))
-				recDlg.Resize(fyne.NewSize(560, 260))
-				recDlg.Show()
+				ui.showRecoveryKeySheet(recCode, nil)
 			})
 		}()
 	})

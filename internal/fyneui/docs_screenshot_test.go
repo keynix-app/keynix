@@ -102,6 +102,7 @@ func TestDocScreenshots(t *testing.T) {
 					Latest: update.Release{Tag: "v2.4.0", HTMLURL: "https://github.com/keynix-app/keynix/releases/tag/v2.4.0"}}
 				ui.showUpdateDialog()
 			}),
+			dlg("recovery-key", func(ui *AppUI) { ui.showRecoveryKeySheet("KNX-7Q2M-XF4K-93LD-PA6W-ZT8H-R5CN-JY2E", nil) }),
 			shot{"dlg-keyscan", "en", "light", "keyring", nil},
 		)
 	}

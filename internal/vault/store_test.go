@@ -168,7 +168,7 @@ func TestHardware2FAChangesRequireReauthentication(t *testing.T) {
 	if err := store.DisableHardware2FAWithSecret("master-secret-99", bytes.Repeat([]byte{9}, 32)); !errors.Is(err, ErrIncorrectPassword) {
 		t.Fatalf("disable with wrong hardware secret: got %v", err)
 	}
-	if err := store.ChangeMasterPassword("master-secret-99", "another-pass-77"); !errors.Is(err, ErrHardwareActive) {
+	if err := store.ChangeMasterPassword("master-secret-99", "another-passphrase-77"); !errors.Is(err, ErrHardwareActive) {
 		t.Fatalf("change password while 2FA active: got %v", err)
 	}
 	if err := store.DisableHardware2FAWithSecret("master-secret-99", first.Secret); err != nil {
@@ -178,17 +178,17 @@ func TestHardware2FAChangesRequireReauthentication(t *testing.T) {
 	if err := store.Unlock("master-secret-99"); err != nil {
 		t.Fatalf("password-only unlock after disabling 2FA: %v", err)
 	}
-	if err := store.ChangeMasterPassword("wrong-password-1", "another-pass-77"); !errors.Is(err, ErrIncorrectPassword) {
+	if err := store.ChangeMasterPassword("wrong-password-1", "another-passphrase-77"); !errors.Is(err, ErrIncorrectPassword) {
 		t.Fatalf("change password with wrong current: got %v", err)
 	}
 	if err := store.ChangeMasterPassword("master-secret-99", "short"); !errors.Is(err, ErrPasswordTooShort) {
 		t.Fatalf("short new password: got %v", err)
 	}
-	if err := store.ChangeMasterPassword("master-secret-99", "another-pass-77"); err != nil {
+	if err := store.ChangeMasterPassword("master-secret-99", "another-passphrase-77"); err != nil {
 		t.Fatal(err)
 	}
 	store.Lock()
-	if err := store.Unlock("another-pass-77"); err != nil {
+	if err := store.Unlock("another-passphrase-77"); err != nil {
 		t.Fatalf("unlock with new password: %v", err)
 	}
 }

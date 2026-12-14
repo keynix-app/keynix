@@ -28,6 +28,7 @@ func TestVaultGateSnapshots(t *testing.T) {
 	pw := "test-master-password-123"
 	states := []state{
 		{"create-en-light", "en", "light", func(*vault.Store) {}},
+		{"create-key-vi-light", "vi", "light", func(*vault.Store) {}},
 		{"unlock-vi-light", "vi", "light", func(s *vault.Store) { _ = s.Setup(pw); s.Lock() }},
 		{"unlock-en-dark", "en", "dark", func(s *vault.Store) { _ = s.Setup(pw); s.Lock() }},
 		{"fido2-vi-light", "vi", "light", func(s *vault.Store) {
@@ -54,6 +55,13 @@ func TestVaultGateSnapshots(t *testing.T) {
 			w.Resize(fyne.NewSize(1100, 720))
 			ui := &AppUI{fyneApp: a, win: w, store: store, appTheme: th, fallbackLang: st.lang, statusLabel: widget.NewLabel("")}
 			ui.showVaultGate()
+			if st.name == "create-key-vi-light" {
+				for _, o := range test.LaidOutObjects(w.Content()) {
+					if c, ok := o.(*widget.Check); ok {
+						c.SetChecked(true)
+					}
+				}
+			}
 			img := w.Canvas().Capture()
 			f, err := os.Create(filepath.Join(out, "gate-"+st.name+".png"))
 			if err != nil {

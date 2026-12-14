@@ -29,7 +29,7 @@ const (
 )
 
 // MinPasswordLen is the minimum Master Password length (in characters) for new passwords.
-const MinPasswordLen = 10
+const MinPasswordLen = 16
 
 // DefaultAutoLockMinutes is used when a vault has no auto-lock setting yet.
 const DefaultAutoLockMinutes = 10

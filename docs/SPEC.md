@@ -67,7 +67,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 
 | ID | Requirement |
 |---|---|
-| V-1 | On first run, the user sets a Master Password (≥ 10 characters, counted as Unicode characters) and an empty vault is created at `~/.keynix/vault.enc`. |
+| V-1 | On first run, the user sets a Master Password (≥ 16 characters, counted as Unicode characters) and an empty vault is created at `~/.keynix/vault.enc`. |
 | V-2 | The vault directory is created with mode `0700`, the vault file with `0600`. |
 | V-3 | Unlock with the Master Password; if a hardware slot exists, also require a FIDO2 touch (and PIN if set). |
 | V-4 | Lock zeroes the in-memory data-encryption key, clears the passphrase cache and drops decrypted data. |
@@ -80,6 +80,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | ID | Requirement |
 |---|---|
 | H-1 | Enumerate USB HID FIDO2 devices and enroll a credential with the `hmac-secret` extension, RP ID scoped to Keynix. |
+| H-1b | 2FA can be chosen when the vault is created. The key is enrolled (touch) before the vault file is written, so a missing key or a cancelled touch creates nothing; the Recovery Key is then shown before the workspace opens. |
 | H-2 | Enabling 2FA returns a one-time Recovery Key: 160 random bits, Base32, formatted `KNX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. |
 | H-3 | The Recovery Key alone unlocks the vault, forces a new Master Password and removes the hardware binding (`keynix recover`). |
 | H-4 | Enabling 2FA always re-verifies the current Master Password and is refused if a key is already bound (disable first). |
