@@ -17,3 +17,6 @@ coverage.*
 *.enc
 .env
 /build/
+
+# design references (third-party, not part of the source)
+*.pdf
