@@ -83,3 +83,28 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("404 (no release yet) should be a quiet no-update, got %+v %v", info, err)
 	}
 }
+
+func TestCheckFallsBackWhenRateLimited(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/keynix-app/keynix/releases/latest":
+			w.WriteHeader(http.StatusForbidden) // API rate limit
+		case "/keynix-app/keynix/releases/latest":
+			http.Redirect(w, r, "/keynix-app/keynix/releases/tag/v2.4.0", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	oldAPI, oldWeb := APIBase, WebBase
+	APIBase, WebBase = srv.URL, srv.URL
+	defer func() { APIBase, WebBase = oldAPI, oldWeb }()
+
+	info, err := Check(context.Background(), "keynix-app/keynix", "2.3.1")
+	if err != nil {
+		t.Fatalf("rate limit must not be an error: %v", err)
+	}
+	if !info.Available || info.Latest.Version() != "2.4.0" || info.Download != srv.URL+"/keynix-app/keynix/releases/tag/v2.4.0" {
+		t.Fatalf("unexpected info %+v", info)
+	}
+}

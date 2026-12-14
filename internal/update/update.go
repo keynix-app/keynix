@@ -47,13 +47,65 @@ type Info struct {
 	Download  string // best asset for this OS/arch, or the release page
 }
 
-// APIBase is the GitHub API root; tests point it at a local server.
-var APIBase = "https://api.github.com"
+// APIBase and WebBase are the GitHub roots; tests point them at a local server.
+var (
+	APIBase = "https://api.github.com"
+	WebBase = "https://github.com"
+)
 
-// Check asks GitHub for the latest stable release of repo ("owner/name").
+// errRateLimited marks an API answer that says "try later" (403/429). Unauthenticated
+// clients get only 60 API calls an hour per IP, shared by everything on the network.
+var errRateLimited = errors.New("GitHub API rate limit reached")
+
+// Check asks GitHub for the latest stable release of repo ("owner/name"). It uses the
+// REST API (which lists download assets) and, when that is rate-limited, falls back to
+// the github.com/<repo>/releases/latest redirect, which has no such limit.
 func Check(ctx context.Context, repo, current string) (Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	info, err := checkAPI(ctx, repo, current)
+	if errors.Is(err, errRateLimited) {
+		return checkRedirect(ctx, repo, current)
+	}
+	return info, err
+}
+
+// checkRedirect reads the tag from the "latest release" redirect. It knows no assets,
+// so Download is the release page.
+func checkRedirect(ctx context.Context, repo, current string) (Info, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, WebBase+"/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return Info{}, err
+	}
+	req.Header.Set("User-Agent", "Keynix/"+current)
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Info{}, err
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	const marker = "/releases/tag/"
+	i := strings.Index(loc, marker)
+	if resp.StatusCode/100 != 3 || i < 0 {
+		return Info{Current: current}, nil // no release yet
+	}
+	tag := loc[i+len(marker):]
+	if j := strings.IndexAny(tag, "/?#"); j >= 0 {
+		tag = tag[:j]
+	}
+	page := WebBase + "/" + repo + marker + tag
+	rel := Release{Tag: tag, HTMLURL: page}
+	if rel.Version() == "" {
+		return Info{Current: current}, nil
+	}
+	return Info{Current: current, Latest: rel, Download: page, Available: Compare(rel.Version(), current) > 0}, nil
+}
+
+func checkAPI(ctx context.Context, repo, current string) (Info, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, APIBase+"/repos/"+repo+"/releases/latest", nil)
 	if err != nil {
 		return Info{}, err
@@ -68,6 +120,9 @@ func Check(ctx context.Context, repo, current string) (Info, error) {
 	if resp.StatusCode == http.StatusNotFound {
 		return Info{Current: current}, nil // no published release yet
 	}
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		return Info{}, errRateLimited
+	}
 	if resp.StatusCode != http.StatusOK {
 		return Info{}, fmt.Errorf("GitHub returned HTTP %d", resp.StatusCode)
 	}
@@ -78,7 +133,7 @@ func Check(ctx context.Context, repo, current string) (Info, error) {
 	if rel.Draft || rel.Prerelease || rel.Version() == "" {
 		return Info{Current: current}, nil
 	}
-	if !strings.HasPrefix(rel.HTMLURL, "https://github.com/") {
+	if !strings.HasPrefix(rel.HTMLURL, WebBase+"/") {
 		return Info{}, errors.New("unexpected release URL")
 	}
 	info := Info{Current: current, Latest: rel, Download: rel.HTMLURL}
