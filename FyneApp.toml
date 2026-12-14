@@ -1,0 +1,8 @@
+Website = "https://github.com/keynix-app/keynix"
+
+[Details]
+Icon = "internal/fyneui/assets/icon.png"
+Name = "Keynix"
+ID = "org.keynix.desktop"
+Version = "2.2.0"
+Build = 1

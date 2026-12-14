@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Keynix
+GenericName=Secure Key & Encryption Manager
+GenericName[vi]=Trình quản lý khóa & mã hóa
+Comment=Keynix — Secure Key & Encryption Manager (OpenPGP, Encrypted Vault, FIDO2, Cloud Sync)
+Comment[vi]=Keynix — Trình quản lý khóa & mã hóa (OpenPGP, vault mã hóa, FIDO2, đồng bộ cloud)
+Exec=/usr/bin/keynix %U
+Icon=keynix
+Terminal=false
+Categories=Utility;Security;
+Keywords=keynix;pgp;gpg;openpgp;fido2;yubikey;encrypt;decrypt;vault;
+Keywords[vi]=keynix;pgp;gpg;openpgp;fido2;yubikey;mã hóa;giải mã;khóa;vault;
+StartupNotify=true
+StartupWMClass=keynix
+MimeType=application/pgp-encrypted;application/pgp-keys;application/pgp-signature;
