@@ -98,13 +98,13 @@
   .shot-hero img, .shots img { display: block; width: 100%; height: auto; border-radius: 12px;
     border: 1px solid var(--line); box-shadow: 0 18px 50px rgba(15,17,21,.14); background: var(--surface); }
   .shots img { aspect-ratio: 16 / 10; object-fit: cover; object-position: top center; }
-  .shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .shots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
   .shots figure { margin: 0; }
   .shots a { display: block; transition: transform .15s ease; }
   .shots a:hover { transform: translateY(-2px); }
   .shots figcaption { margin-top: 10px; font-size: 14px; color: var(--muted); }
   .shots figcaption b { color: var(--text); font-weight: 600; display: block; }
-  @media (max-width: 900px) { .shots { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 1000px) { .shots { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 720px) {
     .shots { grid-template-columns: 1fr; }
     header.nav nav a { display: none; }
@@ -157,6 +157,10 @@
     <div class="wrap">
       <h2 data-i18n="shots.title">Screenshots</h2>
       <div class="shots">
+        <figure><a href="assets/screens/gate-unlock-vi-light.png"><img src="assets/screens/gate-unlock-vi-light.png" loading="lazy" alt="Unlock screen" data-i18n-attr="alt:shot.login"></a>
+          <figcaption><b data-i18n="shot.login.t">Sign in</b><span data-i18n="shot.login.d">One field, one button.</span></figcaption></figure>
+        <figure><a href="assets/screens/gate-create-key-vi-light.png"><img src="assets/screens/gate-create-key-vi-light.png" loading="lazy" alt="Create a vault with a security key" data-i18n-attr="alt:shot.create"></a>
+          <figcaption><b data-i18n="shot.create.t">New vault</b><span data-i18n="shot.create.d">16+ character password, FIDO2 from the start.</span></figcaption></figure>
         <figure><a href="assets/screens/gate-unlock-en-dark.png"><img src="assets/screens/gate-unlock-en-dark.png" loading="lazy" alt="Unlock screen, dark theme" data-i18n-attr="alt:shot.unlock"></a>
           <figcaption><b data-i18n="shot.unlock.t">Unlock</b><span data-i18n="shot.unlock.d">Master password, dark theme.</span></figcaption></figure>
         <figure><a href="assets/screens/gate-fido2-vi-light.png"><img src="assets/screens/gate-fido2-vi-light.png" loading="lazy" alt="Unlock with a FIDO2 security key" data-i18n-attr="alt:shot.fido"></a>
@@ -281,7 +285,9 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
     "nav.screens": "Ảnh chụp",
     "shots.title": "Ảnh chụp màn hình",
     "shot.hero": "Kho khóa Keynix: danh sách khóa, bộ lọc và bảng chi tiết",
-    "shot.unlock": "Màn hình mở khóa, giao diện tối", "shot.unlock.t": "Mở khóa", "shot.unlock.d": "Master password, giao diện tối.",
+    "shot.unlock": "Màn hình mở khóa, giao diện tối", "shot.unlock.t": "Mở khóa", "shot.unlock.d": "Mật khẩu chính, giao diện tối.",
+    "shot.login": "Màn hình đăng nhập", "shot.login.t": "Đăng nhập", "shot.login.d": "Một ô nhập, một nút.",
+    "shot.create": "Tạo vault kèm Security Key", "shot.create.t": "Tạo vault", "shot.create.d": "Mật khẩu từ 16 ký tự, bật FIDO2 ngay từ đầu.",
     "shot.fido": "Mở khóa bằng Security Key FIDO2", "shot.fido.t": "2FA FIDO2", "shot.fido.d": "Mật khẩu cộng một lần chạm Security Key.",
     "shot.scan": "Nhập khóa tìm thấy trên máy", "shot.scan.t": "Tìm khóa có sẵn", "shot.scan.d": "Tìm trong GnuPG và file khóa, hỏi trước khi nhập.",
     "shot.note": "Notepad mã hóa và ký văn bản", "shot.note.t": "Notepad", "shot.note.d": "Mã hóa, ký, giải mã và xác minh văn bản.",
