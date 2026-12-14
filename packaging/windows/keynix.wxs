@@ -1,0 +1,29 @@
+<!-- WiX v5 installer: wix build -arch x64 -d Version=2.3.0 -d ExePath=keynix.exe packaging/windows/keynix.wxs -o keynix.msi -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Keynix" Manufacturer="keynix-app" Version="$(var.Version)"
+           UpgradeCode="5B7E2C4A-9D31-4F6B-8A2E-3C1D7F0B9E64" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Keynix is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Keynix">
+        <Component Id="MainExe">
+          <File Id="KeynixExe" Source="$(var.ExePath)" Name="keynix.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="KeynixShortcut" Name="Keynix" Description="Secure Key &amp; Encryption Manager"
+                  Target="[INSTALLFOLDER]keynix.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Keynix" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

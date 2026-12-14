@@ -1,7 +1,11 @@
 name: Release
 
-# Push a tag like v2.3.0 to build Linux, macOS and Windows binaries and publish them
-# as a GitHub Release. The in-app update check reads that release.
+# Push a tag like v2.3.0 to build installers for Linux, macOS and Windows and publish
+# them as a GitHub Release. Run it by hand (workflow_dispatch) to only build artifacts.
+#
+#   Linux:   .deb, .rpm, .tar.gz
+#   macOS:   .dmg and .zip (Keynix.app), Apple Silicon and Intel
+#   Windows: .msi installer, portable .exe, .zip
 on:
   push:
     tags: ["v*"]
@@ -9,6 +13,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  GO_LINUX_DEPS: gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
 
 jobs:
   test:
@@ -19,63 +26,99 @@ jobs:
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
-      - run: sudo apt-get update && sudo apt-get install -y gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+      - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
       - run: go vet -tags wayland ./... && go test -short -tags wayland ./...
 
-  build:
+  linux:
     needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, goos: linux, goarch: amd64 }
-          - { os: macos-14, goos: darwin, goarch: arm64 }
-          - { os: macos-13, goos: darwin, goarch: amd64 }
-          - { os: windows-latest, goos: windows, goarch: amd64 }
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run: { shell: bash }
-    env:
-      CGO_ENABLED: "1"
+    runs-on: ubuntu-latest
     steps:
-      # actions/checkout does not support SHA-256 repositories yet; plain git does.
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
       - name: Version
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          [[ "$GITHUB_REF_TYPE" == tag ]] || v="0.0.0-dev"
+          v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF_TYPE" == tag ]] || v="0.0.0"
           echo "VERSION=$v" >> "$GITHUB_ENV"
-          echo "LDFLAGS=-s -w -X github.com/keynix-app/keynix/internal/version.Version=$v -X github.com/keynix-app/keynix/internal/version.Commit=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-          mkdir -p dist
-      - name: Linux (binary + .deb)
-        if: matrix.goos == 'linux'
+      - name: Build .deb and .tar.gz
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
-          make deb VERSION="$VERSION"
+          sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS desktop-file-utils
+          make deb VERSION="$VERSION" COMMIT="${GITHUB_SHA::7}"
           tar -C bin -czf "dist/keynix-$VERSION-linux-amd64.tar.gz" keynix
-      - name: macOS (.app in zip)
-        if: matrix.goos == 'darwin'
+      - name: Build .rpm
         run: |
-          go install fyne.io/tools/cmd/fyne@latest
-          go build -ldflags="$LDFLAGS" -o keynix ./cmd/keynix
-          "$(go env GOPATH)/bin/fyne" package --os darwin --executable keynix --name Keynix \
-            --app-id org.keynix.desktop --icon internal/fyneui/assets/icon.png --app-version "$VERSION" --release
-          ditto -c -k --keepParent Keynix.app "dist/keynix-$VERSION-darwin-${{ matrix.goarch }}.zip"
-      - name: Windows (.exe in zip)
-        if: matrix.goos == 'windows'
-        run: |
-          go build -ldflags="$LDFLAGS -H windowsgui" -o keynix.exe ./cmd/keynix
-          7z a "dist/keynix-$VERSION-windows-amd64.zip" keynix.exe LICENSE README.md
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          mkdir -p build
+          sed 's|^Exec=.*|Exec=/usr/bin/keynix %U|; s|^Icon=.*|Icon=keynix|' packaging/linux/org.keynix.desktop.desktop > build/org.keynix.desktop.desktop
+          VERSION="$VERSION" "$(go env GOPATH)/bin/nfpm" package -p rpm -f packaging/linux/nfpm.yaml -t dist/
+      - run: ls -la dist
       - uses: actions/upload-artifact@v4
-        with:
-          name: keynix-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*
+        with: { name: keynix-linux, path: dist/* }
+
+  macos:
+    needs: test
+    runs-on: macos-latest # Apple Silicon; the Intel build is cross-compiled
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [arm64, amd64]
+    steps:
+      - name: Checkout
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Build Keynix.app, .dmg and .zip
+        env:
+          CGO_ENABLED: "1"
+          GOOS: darwin
+          GOARCH: ${{ matrix.goarch }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF_TYPE" == tag ]] || v="0.0.0"
+          if [[ "$GOARCH" == amd64 ]]; then export CC="clang -arch x86_64"; fi
+          go build -ldflags="-s -w -X github.com/keynix-app/keynix/internal/version.Version=$v -X github.com/keynix-app/keynix/internal/version.Commit=${GITHUB_SHA::7}" -o keynix ./cmd/keynix
+          file keynix
+          GOARCH= GOOS= CC= go install fyne.io/tools/cmd/fyne@latest
+          "$(go env GOPATH)/bin/fyne" package --os darwin --executable keynix --name Keynix \
+            --app-id org.keynix.desktop --icon internal/fyneui/assets/icon.png --app-version "$v" --release
+          mkdir -p dist
+          ditto -c -k --keepParent Keynix.app "dist/keynix-$v-darwin-$GOARCH.zip"
+          hdiutil create -volname Keynix -srcfolder Keynix.app -ov -format UDZO "dist/keynix-$v-darwin-$GOARCH.dmg"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with: { name: "keynix-darwin-${{ matrix.goarch }}", path: dist/* }
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run: { shell: bash }
+    steps:
+      - name: Checkout
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Build .exe and .zip
+        env: { CGO_ENABLED: "1" }
+        run: |
+          v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF_TYPE" == tag ]] || v="0.0.0"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          go build -ldflags="-s -w -H windowsgui -X github.com/keynix-app/keynix/internal/version.Version=$v -X github.com/keynix-app/keynix/internal/version.Commit=${GITHUB_SHA::7}" -o keynix.exe ./cmd/keynix
+          mkdir -p dist
+          cp keynix.exe "dist/keynix-$v-windows-amd64.exe"
+          7z a "dist/keynix-$v-windows-amd64.zip" keynix.exe LICENSE README.md
+      - name: Build .msi
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+          wix build -arch x64 -d Version="$VERSION" -d ExePath=keynix.exe packaging/windows/keynix.wxs -o "dist/keynix-$VERSION-windows-amd64.msi"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with: { name: keynix-windows, path: dist/* }
 
   publish:
-    needs: build
+    needs: [linux, macos, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
