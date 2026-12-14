@@ -1,0 +1,18 @@
+# Build output
+/bin/
+/dist/
+/fyne-cross/
+
+# Go
+*.test
+*.out
+coverage.*
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Local secrets / vaults
+*.enc
+.env

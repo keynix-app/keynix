@@ -1,0 +1,163 @@
+package cloud
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"sync"
+)
+
+// BackendDescriptor describes a pluggable remote storage backend (Google Drive, Dropbox, S3, WebDAV, etc.).
+type BackendDescriptor struct {
+	ID              string `json:"id"`
+	DisplayName     string `json:"displayName"`
+	AuthKind        string `json:"authKind"` // oauth2-pkce | token | credentials
+	ClientIDLabel   string `json:"clientIdLabel,omitempty"`
+	SupportsOAuth   bool   `json:"supportsOAuth"`
+	DefaultEndpoint string `json:"defaultEndpoint,omitempty"`
+	Order           int    `json:"order"`
+}
+
+// BackendAuth stores credentials for any registered storage backend inside the encrypted vault.
+type BackendAuth struct {
+	Provider     string            `json:"provider"`
+	Endpoint     string            `json:"endpoint,omitempty"`
+	ClientID     string            `json:"clientId,omitempty"`
+	AccessToken  string            `json:"accessToken,omitempty"`
+	RefreshToken string            `json:"refreshToken,omitempty"`
+	ExpiresAt    int64             `json:"expiresAt,omitempty"`
+	Extra        map[string]string `json:"extra,omitempty"`
+}
+
+// StorageBackend defines the uniform contract every cloud/remote storage provider implements.
+// Adding a new backend (OneDrive, S3/R2, WebDAV/Nextcloud, SFTP) requires only implementing this interface
+// and calling RegisterBackend(...) at init time; UI, Vault, Inspector, and Encrypt Back auto-adapt.
+type StorageBackend interface {
+	Descriptor() BackendDescriptor
+	List(ctx context.Context, auth BackendAuth, folderOrPath, query string) ([]CloudFileEntry, error)
+	Download(ctx context.Context, auth BackendAuth, entry CloudFileEntry) ([]byte, error)
+	Upload(ctx context.Context, auth BackendAuth, filename string, data []byte, targetFolder, existingID string) (string, error)
+	Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error)
+}
+
+var (
+	backendsMu sync.RWMutex
+	backends   = map[string]StorageBackend{}
+)
+
+func init() {
+	RegisterBackend(&googleDriveBackend{})
+	RegisterBackend(&dropboxBackend{})
+}
+
+// RegisterBackend registers or replaces a storage backend by its Descriptor().ID.
+func RegisterBackend(b StorageBackend) {
+	if b == nil {
+		return
+	}
+	id := b.Descriptor().ID
+	if id == "" {
+		return
+	}
+	backendsMu.Lock()
+	defer backendsMu.Unlock()
+	backends[id] = b
+}
+
+// GetBackend returns a registered storage backend by ID.
+func GetBackend(id string) (StorageBackend, bool) {
+	backendsMu.RLock()
+	defer backendsMu.RUnlock()
+	b, ok := backends[id]
+	return b, ok
+}
+
+// ListBackends returns all registered storage backends in deterministic UI display order.
+func ListBackends() []StorageBackend {
+	backendsMu.RLock()
+	defer backendsMu.RUnlock()
+	out := make([]StorageBackend, 0, len(backends))
+	for _, b := range backends {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		di, dj := out[i].Descriptor(), out[j].Descriptor()
+		if di.Order != dj.Order {
+			return di.Order < dj.Order
+		}
+		return di.DisplayName < dj.DisplayName
+	})
+	return out
+}
+
+// Built-in Google Drive StorageBackend
+
+type googleDriveBackend struct{}
+
+func (g *googleDriveBackend) Descriptor() BackendDescriptor {
+	return BackendDescriptor{
+		ID:            "google",
+		DisplayName:   "Google Drive",
+		AuthKind:      "oauth2-pkce",
+		ClientIDLabel: "Google OAuth Client ID",
+		SupportsOAuth: true,
+		Order:         1,
+	}
+}
+
+func (g *googleDriveBackend) List(ctx context.Context, auth BackendAuth, folderOrPath, query string) ([]CloudFileEntry, error) {
+	if auth.AccessToken == "" {
+		return nil, errors.New("Google Drive access token is missing")
+	}
+	return ListGoogleDriveFiles(ctx, auth.AccessToken, folderOrPath, query)
+}
+
+func (g *googleDriveBackend) Download(ctx context.Context, auth BackendAuth, entry CloudFileEntry) ([]byte, error) {
+	return DownloadGoogleDriveFile(ctx, auth.AccessToken, entry.ID)
+}
+
+func (g *googleDriveBackend) Upload(ctx context.Context, auth BackendAuth, filename string, data []byte, targetFolder, existingID string) (string, error) {
+	return UploadGoogleDriveFile(ctx, auth.AccessToken, filename, data, targetFolder, existingID)
+}
+
+func (g *googleDriveBackend) Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error) {
+	return ShareGoogleDriveFile(ctx, auth.AccessToken, entry.ID)
+}
+
+// Built-in Dropbox StorageBackend
+
+type dropboxBackend struct{}
+
+func (d *dropboxBackend) Descriptor() BackendDescriptor {
+	return BackendDescriptor{
+		ID:            "dropbox",
+		DisplayName:   "Dropbox",
+		AuthKind:      "oauth2-pkce",
+		ClientIDLabel: "Dropbox App Key",
+		SupportsOAuth: true,
+		Order:         2,
+	}
+}
+
+func (d *dropboxBackend) List(ctx context.Context, auth BackendAuth, folderOrPath, query string) ([]CloudFileEntry, error) {
+	if auth.AccessToken == "" {
+		return nil, errors.New("Dropbox access token is missing")
+	}
+	return ListDropboxFiles(ctx, auth.AccessToken, folderOrPath)
+}
+
+func (d *dropboxBackend) Download(ctx context.Context, auth BackendAuth, entry CloudFileEntry) ([]byte, error) {
+	return DownloadDropboxFile(ctx, auth.AccessToken, entry.Path)
+}
+
+func (d *dropboxBackend) Upload(ctx context.Context, auth BackendAuth, filename string, data []byte, targetFolder, existingID string) (string, error) {
+	targetPath := "/" + filename
+	if targetFolder != "" && targetFolder != "/" {
+		targetPath = targetFolder + "/" + filename
+	}
+	return UploadDropboxFile(ctx, auth.AccessToken, targetPath, data)
+}
+
+func (d *dropboxBackend) Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error) {
+	return ShareDropboxFile(ctx, auth.AccessToken, entry.Path)
+}

@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keynix — Secure Key &amp; Encryption Manager</title>
+<meta name="description" content="Keynix: desktop OpenPGP manager with an Argon2id + AES-256-GCM vault and optional FIDO2 hardware 2FA. English and Vietnamese.">
+<meta property="og:title" content="Keynix — Secure Key & Encryption Manager">
+<meta property="og:description" content="OpenPGP keys, files and cloud tokens in one encrypted vault. Optional FIDO2 2FA. Linux, Windows, macOS.">
+<meta property="og:image" content="assets/icon.png">
+<link rel="icon" href="assets/icon.png">
+<link rel="alternate" hreflang="en" href="?lang=en">
+<link rel="alternate" hreflang="vi" href="?lang=vi">
+<style>
+  :root {
+    --bg: #f7f8fa; --surface: #ffffff; --text: #16181d; --muted: #5b6270;
+    --line: #e3e6eb; --accent: #d9272e; --accent-ink: #ffffff; --code: #0f1115; --code-text: #e6e8ec;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --surface: #171a20; --text: #e9ebef; --muted: #9aa1ad; --line: #272b33; --code: #0a0b0e; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  header.nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+  header.nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); }
+  .brand img { width: 28px; height: 28px; }
+  header.nav nav { margin-left: auto; display: flex; gap: 20px; font-size: 15px; align-items: center; }
+  header.nav nav a { color: var(--muted); }
+  header.nav nav a:hover { color: var(--text); text-decoration: none; }
+  .lang { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .lang button { font: inherit; font-size: 13px; font-weight: 600; padding: 4px 10px; border: 0; cursor: pointer;
+    background: var(--surface); color: var(--muted); }
+  .lang button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+
+  .hero { padding: 88px 0 64px; text-align: center; }
+  .hero img { width: 88px; height: 88px; }
+  .hero h1 { font-size: clamp(34px, 5vw, 52px); line-height: 1.1; margin: 20px 0 16px; letter-spacing: -0.02em; }
+  .hero p { font-size: 19px; color: var(--muted); max-width: 640px; margin: 0 auto 32px; }
+  .btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { display: inline-block; padding: 11px 20px; border-radius: var(--radius); font-weight: 600;
+    border: 1px solid var(--line); color: var(--text); background: var(--surface); }
+  .btn:hover { text-decoration: none; border-color: var(--muted); }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .meta { margin-top: 20px; font-size: 14px; color: var(--muted); }
+
+  section { padding: 56px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+  .lead { color: var(--muted); margin: 0 0 32px; max-width: 680px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+
+  pre { background: var(--code); color: var(--code-text); border-radius: var(--radius); padding: 18px 20px;
+    overflow-x: auto; font: 14px/1.55 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; margin: 0; }
+  code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.92em; }
+  pre .c { color: #7d8590; }
+
+  .tabs { display: flex; gap: 4px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tabs button { font: inherit; font-size: 14px; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
+  .tabs button[aria-selected="true"] { color: var(--text); border-color: var(--text); }
+  [role="tabpanel"][hidden] { display: none; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:last-child td { border-bottom: 0; }
+  .table-wrap { overflow-x: auto; }
+
+  .flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; counter-reset: step; }
+  .flow div { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 16px 16px 48px; position: relative; font-size: 15px; }
+  .flow div::before { counter-increment: step; content: counter(step); position: absolute; left: 14px; top: 15px;
+    width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--accent-ink);
+    font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+  .flow b { display: block; }
+  .flow span { color: var(--muted); }
+
+  .note { border-left: 3px solid var(--accent); padding: 12px 16px; background: var(--surface); border-radius: 0 var(--radius) var(--radius) 0; color: var(--muted); font-size: 15px; margin-top: 24px; }
+
+  footer { padding: 40px 0 56px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+
+  @media (max-width: 720px) {
+    header.nav nav a { display: none; }
+    .hero { padding: 56px 0 40px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="assets/icon.png" alt="">Keynix</a>
+    <nav aria-label="Sections" data-i18n-attr="aria-label:nav.aria">
+      <a href="#features" data-i18n="nav.features">Features</a>
+      <a href="#security" data-i18n="nav.security">Security</a>
+      <a href="#install" data-i18n="nav.install">Install</a>
+      <a href="#cli">CLI</a>
+      <a href="https://github.com/keynix-app/keynix">GitHub</a>
+      <span class="lang" role="group" aria-label="Language">
+        <button type="button" data-lang="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang="vi" aria-pressed="false">VI</button>
+      </span>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <img src="assets/icon.png" alt="Keynix logo">
+    <h1 data-i18n-html="hero.title">Your OpenPGP keys and files,<br>in one encrypted vault.</h1>
+    <p data-i18n="hero.lead">Keynix is a desktop app and CLI for encrypting, decrypting and signing files — locally, on Google Drive or Dropbox — with optional FIDO2 hardware 2FA.</p>
+    <div class="btns">
+      <a class="btn primary" href="https://github.com/keynix-app/keynix/releases" data-i18n="hero.download">Download</a>
+      <a class="btn" href="https://github.com/keynix-app/keynix" data-i18n="hero.source">View source</a>
+      <a class="btn" href="https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md" data-i18n="hero.spec">Read the spec</a>
+    </div>
+    <div class="meta" data-i18n="hero.meta">v2.2.0 · GPL-3.0 · Linux, Windows, macOS · English &amp; Tiếng Việt</div>
+  </div>
+
+  <section id="features">
+    <div class="wrap">
+      <h2 data-i18n="features.title">Features</h2>
+      <p class="lead" data-i18n="features.lead">A focused OpenPGP workspace with a hardened vault, in a single binary.</p>
+      <div class="grid">
+        <div class="card"><h3 data-i18n="f1.t">OpenPGP keyring</h3><p data-i18n="f1.d">Generate Ed25519 or RSA keys, import from file, clipboard or keys.openpgp.org, inspect subkeys and certifications, certify others.</p></div>
+        <div class="card"><h3 data-i18n="f2.t">Encrypt, decrypt, sign</h3><p data-i18n="f2.d">Multi-recipient or passphrase encryption, detached and cleartext signatures, automatic recipient and private-key matching.</p></div>
+        <div class="card"><h3 data-i18n="f3.t">Encrypted vault</h3><p data-i18n="f3.d">Keys, tokens, history and settings in one file: Argon2id (64 MiB) + AES-256-GCM, crash-safe writes, mode 0600, auto-lock when idle.</p></div>
+        <div class="card"><h3 data-i18n="f4.t">FIDO2 hardware 2FA</h3><p data-i18n="f4.d">Bind a YubiKey or any FIDO2 key with hmac-secret. A one-time Recovery Key covers a lost token.</p></div>
+        <div class="card"><h3 data-i18n="f5.t">Cloud round-trip</h3><p data-i18n="f5.d">Open encrypted files on Google Drive or Dropbox, edit them, and encrypt back to the same recipients after you confirm them.</p></div>
+        <div class="card"><h3 data-i18n="f6.t">Share links</h3><p data-i18n="f6.d">Paste a Drive, Dropbox or GitHub link and Keynix fetches and decrypts it. http/https only, private networks blocked, 50 MB cap.</p></div>
+        <div class="card"><h3 data-i18n="f7.t">Encrypted notepad</h3><p data-i18n="f7.d">Write, encrypt and sign text for e-mail or chat; decrypt and verify pasted blocks. Clipboard auto-clears.</p></div>
+        <div class="card"><h3 data-i18n="f8.t">Two languages</h3><p data-i18n="f8.d">App, CLI and docs in English and Vietnamese. The language follows your system and can be changed any time.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="security">
+    <div class="wrap">
+      <h2 data-i18n="sec.title">How the vault is protected</h2>
+      <p class="lead" data-i18n="sec.lead">A random data key encrypts the vault. That key is wrapped separately for each way of unlocking it.</p>
+      <div class="flow">
+        <div><b data-i18n="s1.t">Master Password</b><span data-i18n="s1.d">Argon2id, t=3, m=64 MiB, p=4 → 256-bit key</span></div>
+        <div><b data-i18n="s2.t">+ FIDO2 touch</b><span data-i18n="s2.d">hmac-secret from your token, mixed in with HKDF-SHA256</span></div>
+        <div><b data-i18n="s3.t">Unwrap data key</b><span data-i18n="s3.d">AES-256-GCM authenticated decryption</span></div>
+        <div><b data-i18n="s4.t">Open vault</b><span data-i18n="s4.d">Keyring, tokens and files decrypted in memory; locked again when idle</span></div>
+      </div>
+      <div class="note" data-i18n-html="sec.note">
+        Keynix has not been independently audited. It protects a locked vault against theft and offline
+        guessing; it cannot protect against malware running as you while the vault is unlocked.
+        See the <a href="https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md#7-security-model">security model</a>.
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2 data-i18n="inst.title">Install</h2>
+      <p class="lead" data-i18n="inst.lead">Grab a build from Releases, or build from source with Go 1.26+.</p>
+      <div class="tabs" role="tablist" aria-label="Platform">
+        <button role="tab" id="t-deb" aria-controls="p-deb" aria-selected="true">Debian / Ubuntu</button>
+        <button role="tab" id="t-src" aria-controls="p-src" aria-selected="false" tabindex="-1" data-i18n="inst.src">From source</button>
+        <button role="tab" id="t-x" aria-controls="p-x" aria-selected="false" tabindex="-1">Windows / macOS</button>
+      </div>
+<div role="tabpanel" id="p-deb" aria-labelledby="t-deb"><pre><span class="c" data-i18n="c.deb"># includes .desktop entry, icon and FIDO2 udev rules</span>
+sudo dpkg -i keynix_2.2.0_amd64.deb
+keynix</pre></div>
+<div role="tabpanel" id="p-src" aria-labelledby="t-src" hidden><pre>git clone https://github.com/keynix-app/keynix.git
+cd keynix
+make test              <span class="c" data-i18n="c.test"># go vet + unit tests</span>
+make build             <span class="c"># bin/keynix (Wayland)</span>
+make linux-x11         <span class="c" data-i18n="c.x11"># or X11</span>
+make install-desktop   <span class="c" data-i18n="c.desk"># taskbar icon + menu entry</span></pre></div>
+<div role="tabpanel" id="p-x" aria-labelledby="t-x" hidden><pre>make windows           <span class="c" data-i18n="c.win"># mingw-w64 or fyne-cross</span>
+make darwin-arm64      <span class="c"># Apple Silicon</span>
+make darwin-amd64      <span class="c"># Intel</span>
+make fyne-cross-all    <span class="c" data-i18n="c.all"># everything via Docker</span></pre></div>
+    </div>
+  </section>
+
+  <section id="cli">
+    <div class="wrap">
+      <h2 data-i18n="cli.title">Command line</h2>
+      <p class="lead" data-i18n-html="cli.lead">Run <code>keynix</code> with no arguments for the desktop app, or use a subcommand. Set <code>KEYNIX_LANG=vi</code> or <code>en</code> to pick the language.</p>
+      <div class="table-wrap">
+      <table>
+        <thead><tr><th data-i18n="cli.h1">Command</th><th data-i18n="cli.h2">What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>keynix keys</code></td><td data-i18n="cli.keys">List keys in the vault</td></tr>
+          <tr><td><code>keynix keygen --name N --email E</code></td><td data-i18n="cli.keygen">Generate a key pair</td></tr>
+          <tr><td><code>keynix import key.asc</code></td><td data-i18n="cli.import">Import public or private keys</td></tr>
+          <tr><td><code>keynix encrypt --in F --to alice@example.com</code></td><td data-i18n-html="cli.encrypt">Encrypt for an exact Key ID, fingerprint or e-mail (or <code>--symmetric</code>)</td></tr>
+          <tr><td><code>keynix decrypt --in F.pgp</code></td><td data-i18n="cli.decrypt">Decrypt with a matching private key; never overwrites existing files</td></tr>
+          <tr><td><code>keynix sign --in F --key ID</code></td><td data-i18n-html="cli.sign">Create a detached <code>.sig.asc</code></td></tr>
+          <tr><td><code>keynix verify --in F --sig F.sig.asc</code></td><td data-i18n="cli.verify">Verify a detached signature</td></tr>
+          <tr><td><code>keynix fetch-link --url URL</code></td><td data-i18n="cli.fetch">Download from Drive, Dropbox, GitHub or HTTPS</td></tr>
+          <tr><td><code>keynix recover --code KNX-…</code></td><td data-i18n="cli.recover">Unlock with the Recovery Key if the FIDO2 key is lost</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Keynix · GPL-3.0</span>
+    <span><a href="https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md" data-i18n="ft.spec">Spec</a> ·
+          <a href="https://github.com/keynix-app/keynix/issues" data-i18n="ft.issues">Issues</a> ·
+          <a href="https://github.com/keynix-app/keynix/security/advisories/new" data-i18n="ft.vuln">Report a vulnerability</a></span>
+  </div>
+</footer>
+
+<script>
+  // ---------- i18n (English is the HTML default; Vietnamese is applied on demand) ----------
+  const VI = {
+    "doc.title": "Keynix — Trình quản lý khóa & mã hóa",
+    "doc.desc": "Keynix: ứng dụng desktop quản lý OpenPGP với vault Argon2id + AES-256-GCM và 2FA phần cứng FIDO2. Tiếng Việt và tiếng Anh.",
+    "nav.aria": "Mục lục",
+    "nav.features": "Tính năng", "nav.security": "Bảo mật", "nav.install": "Cài đặt",
+    "hero.title": "Khóa và tệp OpenPGP của bạn,<br>trong một vault mã hóa.",
+    "hero.lead": "Keynix là ứng dụng desktop và CLI để mã hóa, giải mã và ký tệp — trên máy, Google Drive hay Dropbox — có thể bật thêm 2FA phần cứng FIDO2.",
+    "hero.download": "Tải về", "hero.source": "Xem mã nguồn", "hero.spec": "Đọc đặc tả",
+    "hero.meta": "v2.2.0 · GPL-3.0 · Linux, Windows, macOS · English & Tiếng Việt",
+    "features.title": "Tính năng",
+    "features.lead": "Không gian làm việc OpenPGP gọn gàng với vault được gia cố, trong một tệp chạy duy nhất.",
+    "f1.t": "Kho khóa OpenPGP", "f1.d": "Tạo khóa Ed25519 hoặc RSA, nhập từ tệp, clipboard hoặc keys.openpgp.org, xem khóa con và chứng thực, chứng thực khóa người khác.",
+    "f2.t": "Mã hóa, giải mã, ký", "f2.d": "Mã hóa cho nhiều người nhận hoặc bằng passphrase, chữ ký tách rời và cleartext, tự khớp người nhận và private key.",
+    "f3.t": "Vault mã hóa", "f3.d": "Khóa, token, lịch sử và cài đặt trong một tệp: Argon2id (64 MiB) + AES-256-GCM, ghi an toàn khi mất điện, quyền 0600, tự khóa khi không dùng.",
+    "f4.t": "2FA phần cứng FIDO2", "f4.d": "Gắn YubiKey hoặc bất kỳ khóa FIDO2 nào hỗ trợ hmac-secret. Mã khôi phục dùng một lần phòng khi mất khóa.",
+    "f5.t": "Làm việc với cloud", "f5.d": "Mở tệp mã hóa trên Google Drive hoặc Dropbox, chỉnh sửa rồi mã hóa lại cho đúng người nhận sau khi bạn xác nhận.",
+    "f6.t": "Link chia sẻ", "f6.d": "Dán link Drive, Dropbox hoặc GitHub, Keynix tải về và giải mã. Chỉ http/https, chặn mạng nội bộ, tối đa 50 MB.",
+    "f7.t": "Notepad mã hóa", "f7.d": "Soạn, mã hóa và ký văn bản để gửi e-mail hay chat; giải mã và xác minh khối được dán vào. Clipboard tự xóa.",
+    "f8.t": "Hai ngôn ngữ", "f8.d": "Ứng dụng, CLI và tài liệu bằng tiếng Việt và tiếng Anh. Ngôn ngữ theo hệ thống và đổi được bất cứ lúc nào.",
+    "sec.title": "Vault được bảo vệ thế nào",
+    "sec.lead": "Một khóa dữ liệu ngẫu nhiên mã hóa vault. Khóa đó được bọc riêng cho từng cách mở khóa.",
+    "s1.t": "Master Password", "s1.d": "Argon2id, t=3, m=64 MiB, p=4 → khóa 256 bit",
+    "s2.t": "+ Chạm FIDO2", "s2.d": "hmac-secret từ Security Key, trộn bằng HKDF-SHA256",
+    "s3.t": "Mở khóa dữ liệu", "s3.d": "Giải mã có xác thực AES-256-GCM",
+    "s4.t": "Mở vault", "s4.d": "Khóa, token và tệp chỉ giải mã trong bộ nhớ; tự khóa lại khi không dùng",
+    "sec.note": "Keynix chưa được kiểm định độc lập. Ứng dụng bảo vệ vault đang khóa trước việc bị đánh cắp và dò mật khẩu ngoại tuyến; không thể chống mã độc chạy dưới tài khoản của bạn khi vault đang mở. Xem <a href=\"https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md#7-security-model\">mô hình bảo mật</a>.",
+    "inst.title": "Cài đặt", "inst.lead": "Tải bản dựng ở mục Releases, hoặc tự build bằng Go 1.26+.", "inst.src": "Từ mã nguồn",
+    "c.deb": "# gồm mục .desktop, icon và udev rules cho FIDO2", "c.test": "# go vet + unit test",
+    "c.x11": "# hoặc X11", "c.desk": "# icon taskbar + mục menu", "c.win": "# mingw-w64 hoặc fyne-cross", "c.all": "# tất cả qua Docker",
+    "cli.title": "Dòng lệnh",
+    "cli.lead": "Chạy <code>keynix</code> không tham số để mở ứng dụng desktop, hoặc dùng lệnh con. Đặt <code>KEYNIX_LANG=vi</code> hoặc <code>en</code> để chọn ngôn ngữ.",
+    "cli.h1": "Lệnh", "cli.h2": "Chức năng",
+    "cli.keys": "Liệt kê khóa trong vault", "cli.keygen": "Tạo cặp khóa", "cli.import": "Nhập khóa public hoặc private",
+    "cli.encrypt": "Mã hóa cho đúng Key ID, fingerprint hoặc e-mail (hoặc <code>--symmetric</code>)",
+    "cli.decrypt": "Giải mã bằng private key phù hợp; không bao giờ ghi đè tệp có sẵn",
+    "cli.sign": "Tạo chữ ký tách rời <code>.sig.asc</code>", "cli.verify": "Xác minh chữ ký tách rời",
+    "cli.fetch": "Tải từ Drive, Dropbox, GitHub hoặc HTTPS", "cli.recover": "Mở khóa bằng Mã khôi phục khi mất khóa FIDO2",
+    "ft.spec": "Đặc tả", "ft.issues": "Báo lỗi", "ft.vuln": "Báo lỗ hổng bảo mật"
+  };
+
+  const original = new Map();
+  const nodes = [...document.querySelectorAll("[data-i18n],[data-i18n-html]")];
+  nodes.forEach(el => original.set(el, el.innerHTML));
+  const attrNodes = [...document.querySelectorAll("[data-i18n-attr]")];
+  attrNodes.forEach(el => {
+    const [attr] = el.dataset.i18nAttr.split(":");
+    original.set(el, el.getAttribute(attr));
+  });
+  const docTitle = document.title;
+  const docDesc = document.querySelector('meta[name="description"]').content;
+
+  function applyLang(lang) {
+    const vi = lang === "vi";
+    document.documentElement.lang = lang;
+    nodes.forEach(el => {
+      const key = el.dataset.i18n || el.dataset.i18nHtml;
+      if (vi && VI[key] !== undefined) {
+        if (el.dataset.i18nHtml) el.innerHTML = VI[key]; else el.textContent = VI[key];
+      } else {
+        el.innerHTML = original.get(el);
+      }
+    });
+    attrNodes.forEach(el => {
+      const [attr, key] = el.dataset.i18nAttr.split(":");
+      el.setAttribute(attr, vi ? VI[key] : original.get(el));
+    });
+    document.title = vi ? VI["doc.title"] : docTitle;
+    document.querySelector('meta[name="description"]').content = vi ? VI["doc.desc"] : docDesc;
+    document.querySelectorAll("[data-lang]").forEach(b => b.setAttribute("aria-pressed", b.dataset.lang === lang));
+    try { localStorage.setItem("keynix-lang", lang); } catch (e) {}
+  }
+
+  function initialLang() {
+    const q = new URLSearchParams(location.search).get("lang");
+    if (q === "vi" || q === "en") return q;
+    try { const s = localStorage.getItem("keynix-lang"); if (s === "vi" || s === "en") return s; } catch (e) {}
+    return (navigator.languages || [navigator.language || "en"]).some(l => /^vi\b/i.test(l)) ? "vi" : "en";
+  }
+
+  document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click", () => {
+    applyLang(b.dataset.lang);
+    const url = new URL(location.href); url.searchParams.set("lang", b.dataset.lang);
+    history.replaceState(null, "", url);
+  }));
+  applyLang(initialLang());
+
+  // ---------- install tabs ----------
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  function select(tab) {
+    tabs.forEach(t => {
+      const on = t === tab;
+      t.setAttribute("aria-selected", on);
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+    });
+    tab.focus();
+  }
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => select(t));
+    t.addEventListener("keydown", e => {
+      if (e.key === "ArrowRight") select(tabs[(i + 1) % tabs.length]);
+      if (e.key === "ArrowLeft") select(tabs[(i - 1 + tabs.length) % tabs.length]);
+    });
+  });
+</script>
+</body>
+</html>

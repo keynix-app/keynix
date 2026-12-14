@@ -1,0 +1,257 @@
+# Keynix — Technical Specification
+
+| | |
+|---|---|
+| Version | 2.2.0 |
+| App ID | `org.keynix.desktop` |
+| Module | `github.com/keynix-app/keynix` |
+| Language / UI | Go 1.26, Fyne v2.8 |
+| License | GPL-3.0 |
+| Status | Pre-release, not independently audited |
+
+## 1. Purpose and scope
+
+Keynix is a desktop OpenPGP manager for people who exchange encrypted files, often through cloud
+storage. It ships as a single Go binary that:
+
+1. manages an OpenPGP keyring,
+2. encrypts, decrypts, signs and verifies files and text,
+3. keeps all sensitive state (keys, tokens, history, settings) in one encrypted vault,
+4. optionally requires a FIDO2 security key to open that vault,
+5. works with files on the local disk, on Google Drive / Dropbox, or behind a share link.
+
+Out of scope: email client integration, smart-card (OpenPGP card) private-key operations, key
+server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults.
+
+## 2. Architecture
+
+```text
+            ┌──────────────────────────────┐
+            │ cmd/keynix  (CLI dispatcher) │
+            └──────┬─────────────┬─────────┘
+          no args  │             │ subcommand
+                   ▼             ▼
+         ┌───────────────┐   ┌───────────────┐
+         │ internal/     │   │ CLI handlers  │
+         │ fyneui        │   │ (main.go)     │
+         └──────┬────────┘   └──────┬────────┘
+                └────────┬──────────┘
+                         ▼
+               ┌───────────────────┐       ┌────────────────┐
+               │ internal/vault    │──────▶│ internal/hwkey │  FIDO2 hmac-secret
+               │ (Store)           │       └────────────────┘
+               └───┬──────────┬────┘
+                   ▼          ▼
+         ┌──────────────┐  ┌────────────────┐
+         │ internal/pgp │  │ internal/cloud │  Drive, Dropbox, links, VKS
+         └──────────────┘  └────────────────┘
+```
+
+| Package | Responsibility |
+|---|---|
+| `cmd/keynix` | Entry point. No argument or `gui` starts the Fyne app; otherwise runs a CLI subcommand. |
+| `internal/pgp` | Wraps `ProtonMail/go-crypto/openpgp`: key generation, parsing, inspection, certification, encrypt/decrypt, sign/verify, recipient discovery, armor detection. |
+| `internal/vault` | `Store`: vault file format, key slots, unlock/lock, atomic persistence, history, settings, passphrase cache. |
+| `internal/hwkey` | FIDO2 device enumeration, `hmac-secret` enrollment and derivation, HKDF combination, recovery-key generation. |
+| `internal/cloud` | `StorageBackend` registry (Google Drive, Dropbox), loopback OAuth + PKCE, share-link normalisation and fetch, `keys.openpgp.org` lookup/upload. |
+| `internal/fsutil` | Safe file names for untrusted input, non-overwriting writes (`O_EXCL`), atomic fsync+rename writes. |
+| `internal/i18n` | Language detection (vi/en) and translation of backend error messages. |
+| `internal/keyscan` | Finds existing keys (GnuPG, key files) on Linux, macOS and Windows. |
+| `internal/update` | Checks GitHub Releases for a newer version. |
+| `internal/version` | Build version, set by ldflags. |
+| `internal/fyneui` | Workspace UI: sidebar, explorer, inspector, keyring tabs, monitored items, notepad, settings, theme, i18n (vi/en). |
+
+## 3. Functional requirements
+
+### 3.1 Vault lifecycle
+
+| ID | Requirement |
+|---|---|
+| V-1 | On first run, the user sets a Master Password (≥ 10 characters, counted as Unicode characters) and an empty vault is created at `~/.keynix/vault.enc`. |
+| V-2 | The vault directory is created with mode `0700`, the vault file with `0600`. |
+| V-3 | Unlock with the Master Password; if a hardware slot exists, also require a FIDO2 touch (and PIN if set). |
+| V-4 | Lock zeroes the in-memory data-encryption key, clears the passphrase cache and drops decrypted data. |
+| V-5 | Change Master Password verifies the current password, then re-wraps the DEK; vault data is not re-encrypted. Not allowed while 2FA is on. |
+| V-6 | Every write goes to a temp file in the same directory, is fsynced, renamed over `vault.enc`, and the directory is fsynced. |
+| V-7 | Auto-lock: the vault locks after `AutoLockMinutes` without activity (default 10; `-1` = off). Activity = keyboard input, editing, or any vault read/write. Locking also clears clipboard content that Keynix copied. |
+
+### 3.2 Hardware 2FA and recovery
+
+| ID | Requirement |
+|---|---|
+| H-1 | Enumerate USB HID FIDO2 devices and enroll a credential with the `hmac-secret` extension, RP ID scoped to Keynix. |
+| H-2 | Enabling 2FA returns a one-time Recovery Key: 160 random bits, Base32, formatted `KNX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. |
+| H-3 | The Recovery Key alone unlocks the vault, forces a new Master Password and removes the hardware binding (`keynix recover`). |
+| H-4 | Enabling 2FA always re-verifies the current Master Password and is refused if a key is already bound (disable first). |
+| H-4b | Disabling 2FA requires the current Master Password **and** a touch on the bound key; it returns to password-only mode and invalidates the old Recovery Key. |
+| H-5 | Recovery-key input is case-insensitive; hyphens and spaces are ignored. |
+
+### 3.3 Keyring
+
+| ID | Requirement |
+|---|---|
+| K-1 | Generate key pairs: Ed25519/Curve25519 (default), RSA-2048, RSA-4096; optional expiry in days; optional passphrase protecting primary and subkeys. Preferred hash SHA-256, cipher AES-256. |
+| K-2 | Import armored or binary public/private keys from file, clipboard or `keys.openpgp.org`. Re-importing a key updates it (upsert by key ID). |
+| K-3 | Inspect: fingerprint, algorithm, creation/expiry, subkeys with usage flags, user IDs and certifications, armored export. |
+| K-4 | Certify (sign) another public key with a local private key. |
+| K-5 | Change a private key's passphrase. |
+| K-6 | Export all public keys as a single armored block. |
+| K-7 | Match e-mail addresses in pasted text against the keyring to pre-select recipients and list unknown addresses. |
+
+### 3.4 Crypto operations
+
+| ID | Requirement |
+|---|---|
+| C-1 | Encrypt to one or more recipients, optionally "encrypt for me" too; or symmetric with a passphrase. Optional ASCII armor (`.asc`) and Zlib compression (default on). |
+| C-2 | Decrypt by reading recipient key IDs from the message and selecting matching private keys; prompt for passphrase when needed. |
+| C-3 | Create and verify detached signatures (`.sig.asc`) and cleartext signatures. Verification reports signer, key ID and validity. |
+| C-4 | Detect PGP artifact type (message, signature, public key, private key) from content and file name. |
+| C-5 | Record the SHA-256 of ciphertext and plaintext for monitored items. |
+| C-6 | Output safety: the literal-data file name chosen by the sender, and names from HTTP headers or URLs, are reduced to a bare file name (no directories, `.`/`..`, control or reserved characters). Decrypted, encrypted, signature and fetched files are written with `O_EXCL`; an existing name gets a ` (n)` suffix. Plaintext is written with mode `0600`. |
+| C-7 | Decompression and plaintext are capped at 512 MB per message. |
+| C-8 | The literal-data file name embedded when encrypting is the base name only, so local directory paths never reach recipients. |
+| C-9 | CLI `--to` matches a key ID, fingerprint or e-mail exactly; unknown or ambiguous entries are errors. |
+
+### 3.5 Workspace (desktop)
+
+| ID | Requirement |
+|---|---|
+| W-1 | Sidebar: **New Encrypt** CTA; My Files, Recents & Link, one entry per registered cloud backend; Synced Items, Notepad, Keyring. Toolbar: quick search (file, e-mail, key ID), import from clipboard, Inspector, Lock. |
+| W-2 | Explorer lists local or cloud files with a filter and an inspector panel for the selected item. Files dropped on the window are queued; dropped keys are auto-imported. |
+| W-3 | Decrypted files become *monitored items* held in the vault (content base64-encoded). Editing marks them dirty; **Encrypt Back to Source** shows the recipient list (and any recipients missing from the keyring) and asks for confirmation, then re-encrypts and writes atomically / uploads to the original location. |
+| W-4 | Notepad: write text, encrypt/sign to recipients, decrypt/verify pasted blocks, copy results. |
+| W-5 | Clipboard contents copied by Keynix are cleared after `ClipboardClearSeconds` (default 45). |
+| W-6 | Key passphrases may be cached in memory for `PassphraseCacheMinutes` (default 15). |
+| W-7 | History log of operations with status; can be cleared. |
+| W-8 | Theme: system, light, dark. Language: see §3.7. |
+
+### 3.6 Cloud and links
+
+| ID | Requirement |
+|---|---|
+| L-1 | Connect Google Drive and Dropbox with OAuth 2.0 authorization-code + PKCE (S256), using a loopback redirect on an ephemeral `127.0.0.1` port that is closed after the exchange (RFC 8252). |
+| L-2 | Tokens (and refresh tokens) are stored only inside the encrypted vault, under `cloudAuth.accounts[<backend id>]`. |
+| L-3 | Backends implement `List`, `Download`, `Upload`, `Share`; new backends register through `cloud.RegisterBackend`. |
+| L-4 | `fetch-link` accepts Google Drive, Dropbox, GitHub and plain URLs, rewrites them to direct-download URLs, allows only `http`/`https`, and caps downloads at 50 MB. |
+| L-5 | Public-key lookup by e-mail, fingerprint or key ID, and upload, via `keys.openpgp.org` VKS API (responses capped at 2 MB). |
+
+### 3.6b Key discovery and updates
+
+| ID | Requirement |
+|----|-------------|
+| D-1 | After unlock (once per session, unless "Don't ask on startup" is set) Keynix scans in the background: every GnuPG install found (PATH, Homebrew/GPG Suite/MacPorts on macOS, Gpg4win/Git on Windows) and key files (`.asc .gpg .pgp .key .pub .sec`, ≤ 1 MiB) up to 3 folders deep in the home folder, skipping hidden and app-data folders. Budget: 8 s, 60 000 entries. |
+| D-2 | Only keys not already in the vault (or known only as public while a secret exists) are offered, in a checklist. Nothing is imported without confirmation. |
+| D-3 | GnuPG secret keys are exported only after confirmation, with `gpg --export-secret-keys <fingerprint>`; gpg's pinentry asks for the passphrase and the key keeps it. If export fails, only the public key is imported and the reason is shown. |
+| U-1 | The version is set at build time (`-X internal/version.Version`) from the git tag, and shown in Settings, on the unlock screen and by `keynix version`. |
+| U-2 | Once a day (configurable) the app asks `api.github.com/repos/keynix-app/keynix/releases/latest`. A newer, non-prerelease version shows an "Update" button. Keynix opens the matching asset page in the browser; it never downloads or runs code itself. A version can be skipped. |
+
+### 3.7 Languages (i18n)
+
+| ID | Requirement |
+|---|---|
+| I-1 | Keynix ships English (`en`) and Vietnamese (`vi`) for the desktop app, the CLI, the website and the README. |
+| I-2 | Default language: `KEYNIX_LANG`, then `LC_ALL`, `LC_MESSAGES`, `LANG` (`vi*` → Vietnamese, anything else → English). |
+| I-3 | Desktop: the unlock screen has a language toggle; the choice made when the vault is created is saved in settings and can be changed under **Settings → Language**. |
+| I-4 | Every user-visible string goes through `ui.tr(vi, en)` (GUI) or `tr(vi, en)` (CLI). Errors from backend packages are translated by `i18n.LocalizeError`; unknown errors are shown unchanged. |
+| I-5 | Website: English is the HTML default; Vietnamese is chosen by `?lang=vi`, a saved preference, or the browser language, and can be toggled in the header. |
+
+### 3.8 CLI
+
+| Command | Behaviour |
+|---|---|
+| `keynix [gui]` | Start the desktop app. |
+| `keynix keys` | List keyring entries. |
+| `keynix keygen --name N --email E` | Generate a key pair. |
+| `keynix import <file>` | Import keys. |
+| `keynix encrypt --in F --to R` / `--symmetric --pass P` | Encrypt a file. |
+| `keynix decrypt --in F [--pass P]` | Decrypt a file. |
+| `keynix sign --in F --key ID [--pass P]` | Detached signature. |
+| `keynix verify --in F --sig S` | Verify detached signature. |
+| `keynix fetch-link --url U [--out F]` | Download from a share link (no vault needed). |
+| `keynix recover --code C [--new-pass P]` | Recovery-key unlock; prompts for the new password when `--new-pass` is omitted. |
+| `keynix version` / `help` | Info. |
+
+Commands that touch the vault prompt for the Master Password (no echo) unless
+`KEYNIX_VAULT_PASS` is set; with hardware 2FA they also prompt for the PIN unless `KEYNIX_FIDO2_PIN`
+is set, then wait for a touch. When creating a vault interactively the password is asked twice.
+
+## 4. Vault file format (v2)
+
+`~/.keynix/vault.enc` is JSON:
+
+```json
+{
+  "version": 2,
+  "kdf": "argon2id",
+  "passwordSlot": { "salt": "b64", "nonce": "b64", "wrappedDek": "b64" },
+  "hardwareSlot": { "rpid": "…", "label": "…", "credentialId": "b64", "hwSalt": "b64" },
+  "recoverySlot": { "salt": "b64", "nonce": "b64", "wrappedDek": "b64" },
+  "nonce": "b64",
+  "data": "b64(AES-256-GCM(DEK, JSON(VaultData)))"
+}
+```
+
+`hardwareSlot` and `recoverySlot` are present only when 2FA is on. Any other `version` is rejected.
+
+`VaultData` holds `keyring`, `monitored`, `history`, `cloudAuth` and `settings`.
+
+## 5. Key derivation
+
+```text
+DEK         = 32 random bytes (generated once per vault)
+pwKey       = Argon2id(password, salt16, t=3, m=64 MiB, p=4, len=32)
+
+password-only:   KEK = pwKey
+with FIDO2:      hw  = hmac-secret(credentialId, hwSalt)          # 32 bytes, from the token
+                 KEK = HKDF-SHA256(ikm = pwKey ‖ hw,
+                                   salt = "keynix-vault-2fa-v2",
+                                   info = "aes256gcm-dek-wrap")
+recovery slot:   KEK = Argon2id(normalisedRecoveryKey, salt16, same params)
+
+wrappedDek  = AES-256-GCM(KEK, DEK)        # random 96-bit nonce
+data        = AES-256-GCM(DEK, VaultData)   # fresh nonce on every save
+```
+
+Intermediate keys are zeroed after use where Go allows it.
+
+## 6. Packaging
+
+| Target | Output |
+|---|---|
+| `make build` | `bin/keynix`, Linux, `-tags wayland`, `-s -w` |
+| `make linux-x11` | `bin/keynix` for X11 |
+| `make deb` | `dist/keynix_<ver>_<arch>.deb`: binary, `.desktop`, icon, udev rules; `postinst` reloads udev and desktop caches |
+| `make windows` | `dist/keynix-<ver>-windows-amd64.exe` (mingw-w64 or fyne-cross) |
+| `make darwin-amd64` / `darwin-arm64` | macOS binaries (native, osxcross or fyne-cross) |
+| `make fyne-cross-all` | All platforms via Docker |
+
+Debian runtime dependencies: `libc6, libwayland-client0, libgl1, libxkbcommon0`.
+
+## 7. Security model
+
+**Protects against:** theft of the vault file or a disk image while Keynix is locked; offline
+password guessing (memory-hard KDF); loss of the password alone when 2FA is on (the token is also
+needed); tampering with the vault file (GCM authentication).
+
+**Does not protect against:** malware or another user running as you while the vault is
+unlocked; keyloggers; a compromised OS or Go toolchain; secrets passed through `--pass` or
+environment variables (visible in process listings and shell history).
+
+**Known limitations, tracked for future releases:**
+
+- There is no password strength meter beyond the 10-character minimum.
+- The Google Drive OAuth scope is `drive` (full access), needed to browse existing files;
+  a narrower `drive.file` mode is planned.
+- Auto-lock cannot see mouse movement; only keyboard input, editing and vault access count as activity.
+- Decrypted monitored items live inside the vault and in process memory; Go's GC cannot
+  guarantee every copy of a secret is wiped.
+- No independent security audit has been performed.
+
+## 8. Testing
+
+`make test` runs `go vet` and `go test -count=1 ./...` with the Wayland tag. Unit tests cover
+OpenPGP round-trips, vault setup/unlock/recovery, FIDO2 key combination and recovery-key format,
+cloud registry and link normalisation, UI theme/workspace construction, and the security fixes:
+path-traversal-safe output names, non-overwriting and atomic writes, the decompression cap,
+re-authentication for 2FA and password changes, auto-lock timing, and error translation.
+Run `go test -short ./...` to skip the 512 MB decompression-bomb test.
