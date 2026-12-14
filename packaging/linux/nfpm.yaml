@@ -1,0 +1,32 @@
+# Builds the .rpm (and can build .deb/.apk) with nfpm: VERSION=2.3.0 nfpm package -p rpm -f packaging/linux/nfpm.yaml
+name: keynix
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: Keynix <dev@keynix.org>
+homepage: https://github.com/keynix-app/keynix
+license: GPL-3.0
+description: |
+  Keynix — Secure Key & Encryption Manager.
+  OpenPGP keyring, encrypted vault (Argon2id + AES-256-GCM) and FIDO2 2FA, desktop app and CLI.
+contents:
+  - src: bin/keynix
+    dst: /usr/bin/keynix
+    file_info: { mode: 0755 }
+  - src: build/org.keynix.desktop.desktop
+    dst: /usr/share/applications/org.keynix.desktop.desktop
+    file_info: { mode: 0644 }
+  - src: internal/fyneui/assets/icon.png
+    dst: /usr/share/icons/hicolor/512x512/apps/keynix.png
+    file_info: { mode: 0644 }
+  - src: packaging/linux/70-keynix-fido.rules
+    dst: /usr/lib/udev/rules.d/70-keynix-fido.rules
+    file_info: { mode: 0644 }
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+overrides:
+  rpm:
+    depends: [libglvnd-glx, libxkbcommon, libwayland-client]

@@ -16,3 +16,4 @@ coverage.*
 # Local secrets / vaults
 *.enc
 .env
+/build/
