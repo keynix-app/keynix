@@ -131,13 +131,71 @@ func (ui *AppUI) makeSlimProgressBar(ratio float64) fyne.CanvasObject {
 	return container.NewStack(track, container.NewHBox(fill))
 }
 
-// makeExplorerCard renders a monochromatic grid card (neutral container, crisp icon, clean typography).
-func (ui *AppUI) makeExplorerCard(title, meta, tag string, swatch, tint color.Color, icon fyne.Resource, selected bool, onTap func()) fyne.CanvasObject {
+// tapActionBox wraps a CanvasObject so single taps and double taps are
+// handled separately (widget.Button does not implement fyne.DoubleTappable).
+type tapActionBox struct {
+	widget.BaseWidget
+	content     fyne.CanvasObject
+	onTap       func()
+	onDoubleTap func()
+}
+
+var (
+	_ fyne.Tappable       = (*tapActionBox)(nil)
+	_ fyne.DoubleTappable = (*tapActionBox)(nil)
+)
+
+func newTapActionBox(content fyne.CanvasObject, onTap, onDoubleTap func()) *tapActionBox {
+	b := &tapActionBox{
+		content:     content,
+		onTap:       onTap,
+		onDoubleTap: onDoubleTap,
+	}
+	b.ExtendBaseWidget(b)
+	return b
+}
+
+func (b *tapActionBox) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(b.content)
+}
+
+func (b *tapActionBox) Tapped(_ *fyne.PointEvent) {
+	if b.onTap != nil {
+		b.onTap()
+	}
+}
+
+func (b *tapActionBox) DoubleTapped(_ *fyne.PointEvent) {
+	if b.onDoubleTap != nil {
+		b.onDoubleTap()
+		return
+	}
+	if b.onTap != nil {
+		b.onTap()
+	}
+}
+
+type explorerCardOpts struct {
+	Title       string
+	Meta        string
+	Tag         string
+	Icon        fyne.Resource
+	Encrypted   bool
+	Selected    bool
+	ShowCheck   bool
+	Checked     bool
+	OnCheck     func(bool)
+	OnTap       func()
+	OnDoubleTap func()
+}
+
+// makeExplorerItemCard renders a monochromatic grid card (neutral container, crisp icon, clean typography).
+func (ui *AppUI) makeExplorerItemCard(opts explorerCardOpts) fyne.CanvasObject {
 	_, cardBg, subtleBg, borderCol, textCol, mutedCol := ui.paletteColors()
 	fill := cardBg
 	stroke := borderCol
 	strokeW := float32(1)
-	if selected {
+	if opts.Selected {
 		fill = subtleBg
 		stroke = ui.accentColor()
 		strokeW = 1.5
@@ -148,34 +206,48 @@ func (ui *AppUI) makeExplorerCard(title, meta, tag string, swatch, tint color.Co
 	bg.StrokeColor = stroke
 	bg.StrokeWidth = strokeW
 
-	ico := widget.NewIcon(icon)
+	ico := widget.NewIcon(opts.Icon)
 	iconWrap := canvas.NewRectangle(subtleBg)
 	iconWrap.CornerRadius = 6
 	iconWrap.SetMinSize(fyne.NewSize(28, 28))
 	leftIcon := container.NewStack(iconWrap, container.NewCenter(ico))
 
-	tagTxt := canvas.NewText(tag, mutedCol)
+	var topLeft fyne.CanvasObject = leftIcon
+	if opts.ShowCheck {
+		chk := widget.NewCheck("", nil)
+		chk.Checked = opts.Checked
+		chk.OnChanged = opts.OnCheck
+		topLeft = container.NewHBox(chk, leftIcon)
+	}
+
+	tagTxt := canvas.NewText(opts.Tag, mutedCol)
 	tagTxt.TextSize = 10.5
 	tagTxt.TextStyle = fyne.TextStyle{Bold: true}
+	var topRight fyne.CanvasObject = container.NewCenter(tagTxt)
+	if opts.Encrypted {
+		lockIco := widget.NewIcon(resLockIcon)
+		lockSizer := canvas.NewRectangle(color.Transparent)
+		lockSizer.SetMinSize(fyne.NewSize(13, 13))
+		topRight = container.NewCenter(container.NewHBox(container.NewStack(lockSizer, lockIco), tagTxt))
+	}
 
-	nameTxt := canvas.NewText(truncateMiddle(title, 20), textCol)
+	nameTxt := canvas.NewText(truncateMiddle(opts.Title, 20), textCol)
 	nameTxt.TextSize = 13
 	nameTxt.TextStyle = fyne.TextStyle{Bold: true}
 
-	metaTxt := canvas.NewText(meta, mutedCol)
+	metaTxt := canvas.NewText(opts.Meta, mutedCol)
 	metaTxt.TextSize = 11.5
 
-	tapBtn := widget.NewButton("", onTap)
-	tapBtn.Importance = widget.LowImportance
+	tapBox := newTapActionBox(canvas.NewRectangle(color.Transparent), opts.OnTap, opts.OnDoubleTap)
 
 	inner := container.NewPadded(container.NewVBox(
-		container.NewBorder(nil, nil, leftIcon, container.NewCenter(tagTxt)),
+		container.NewBorder(nil, nil, topLeft, topRight),
 		nameTxt,
 		metaTxt,
 	))
 	sizer := canvas.NewRectangle(color.Transparent)
 	sizer.SetMinSize(fyne.NewSize(195, 90))
-	return container.NewStack(sizer, bg, tapBtn, inner)
+	return container.NewStack(sizer, bg, tapBox, inner)
 }
 
 func (ui *AppUI) makeHeading(text string, size float32) *canvas.Text {
@@ -240,6 +312,34 @@ type tableColumn struct {
 	Width  float32
 }
 
+func configureTableHeaders(t *widget.Table, cols []tableColumn) {
+	t.ShowHeaderRow = true
+	t.ShowHeaderColumn = false
+	t.StickyRowCount = 0
+	t.CreateHeader = func() fyne.CanvasObject {
+		sizer := canvas.NewRectangle(color.Transparent)
+		sizer.SetMinSize(fyne.NewSize(0, 34))
+		lbl := widget.NewLabel("Header")
+		lbl.TextStyle = fyne.TextStyle{Bold: true}
+		lbl.Truncation = fyne.TextTruncateEllipsis
+		padL := canvas.NewRectangle(color.Transparent)
+		padL.SetMinSize(fyne.NewSize(6, 0))
+		return container.NewStack(sizer, container.NewBorder(nil, nil, padL, nil, lbl))
+	}
+	t.UpdateHeader = func(id widget.TableCellID, obj fyne.CanvasObject) {
+		stack := obj.(*fyne.Container)
+		rowBox := stack.Objects[1].(*fyne.Container)
+		lbl := rowBox.Objects[0].(*widget.Label)
+		lbl.TextStyle = fyne.TextStyle{Bold: true}
+		if id.Row == -1 && id.Col >= 0 && id.Col < len(cols) {
+			lbl.SetText(cols[id.Col].Header)
+		}
+	}
+	for i, c := range cols {
+		t.SetColumnWidth(i, c.Width)
+	}
+}
+
 // makeDataTable renders a unified, spacious table with sticky column headers,
 // 38px row height, optional column-0 vector icons, and clean ellipsis truncation.
 func makeDataTable(
@@ -267,32 +367,94 @@ func makeDataTable(
 			fillCell(id.Row, id.Col, ico, lbl)
 		},
 	)
-	t.ShowHeaderRow = true
-	t.ShowHeaderColumn = false
-	t.StickyRowCount = 0
-	t.CreateHeader = func() fyne.CanvasObject {
-		sizer := canvas.NewRectangle(color.Transparent)
-		sizer.SetMinSize(fyne.NewSize(0, 34))
-		lbl := widget.NewLabel("Header")
-		lbl.TextStyle = fyne.TextStyle{Bold: true}
-		lbl.Truncation = fyne.TextTruncateEllipsis
-		padL := canvas.NewRectangle(color.Transparent)
-		padL.SetMinSize(fyne.NewSize(6, 0))
-		return container.NewStack(sizer, container.NewBorder(nil, nil, padL, nil, lbl))
-	}
-	t.UpdateHeader = func(id widget.TableCellID, obj fyne.CanvasObject) {
-		stack := obj.(*fyne.Container)
-		rowBox := stack.Objects[1].(*fyne.Container)
-		lbl := rowBox.Objects[0].(*widget.Label)
-		lbl.TextStyle = fyne.TextStyle{Bold: true}
-		if id.Row == -1 && id.Col >= 0 && id.Col < len(cols) {
-			lbl.SetText(cols[id.Col].Header)
+	configureTableHeaders(t, cols)
+	t.OnSelected = func(id widget.TableCellID) {
+		if id.Row >= 0 && onSelect != nil {
+			onSelect(id.Row)
 		}
 	}
-	for i, c := range cols {
-		t.SetColumnWidth(i, c.Width)
-	}
+	return t
+}
+
+// makeExplorerTable renders the file explorer table with a permanent leading
+// checkbox per row, icon + text cell, single-tap selection and double-tap activation.
+func makeExplorerTable(
+	cols []tableColumn,
+	rowCount func() int,
+	isChecked func(row int) bool,
+	fillCell func(row, col int, ico *widget.Icon, lbl *widget.Label),
+	onCheck func(row int, checked bool),
+	onSelect func(row int),
+	onDoubleTap func(row int),
+) *widget.Table {
+	var t *widget.Table
+	selectingFromTap := false
+	t = widget.NewTable(
+		func() (int, int) { return rowCount(), len(cols) },
+		func() fyne.CanvasObject {
+			sizer := canvas.NewRectangle(color.Transparent)
+			sizer.SetMinSize(fyne.NewSize(0, 38))
+			chk := widget.NewCheck("", nil)
+			ico := widget.NewIcon(theme.FileIcon())
+			lbl := widget.NewLabel("cell")
+			lbl.Truncation = fyne.TextTruncateEllipsis
+			cellContent := container.NewBorder(nil, nil, ico, nil, lbl)
+			tapBox := newTapActionBox(cellContent, nil, nil)
+			rowBox := container.NewBorder(nil, nil, chk, nil, tapBox)
+			return container.NewStack(sizer, rowBox)
+		},
+		func(id widget.TableCellID, obj fyne.CanvasObject) {
+			stack := obj.(*fyne.Container)
+			rowBox := stack.Objects[1].(*fyne.Container)
+			tapBox := rowBox.Objects[0].(*tapActionBox)
+			chk := rowBox.Objects[1].(*widget.Check)
+			cellContent := tapBox.content.(*fyne.Container)
+			lbl := cellContent.Objects[0].(*widget.Label)
+			ico := cellContent.Objects[1].(*widget.Icon)
+
+			lbl.TextStyle = fyne.TextStyle{}
+			fillCell(id.Row, id.Col, ico, lbl)
+
+			rowIdx, colIdx := id.Row, id.Col
+			if colIdx == 0 {
+				chk.OnChanged = nil
+				if isChecked != nil {
+					chk.Checked = isChecked(rowIdx)
+				} else {
+					chk.Checked = false
+				}
+				chk.Refresh()
+				chk.Show()
+				chk.OnChanged = func(b bool) {
+					if onCheck != nil {
+						onCheck(rowIdx, b)
+					}
+				}
+			} else {
+				chk.OnChanged = nil
+				chk.Hide()
+			}
+
+			tapBox.onTap = func() {
+				selectingFromTap = true
+				t.Select(widget.TableCellID{Row: rowIdx, Col: colIdx})
+				selectingFromTap = false
+				if onSelect != nil {
+					onSelect(rowIdx)
+				}
+			}
+			tapBox.onDoubleTap = func() {
+				if onDoubleTap != nil {
+					onDoubleTap(rowIdx)
+				}
+			}
+		},
+	)
+	configureTableHeaders(t, cols)
 	t.OnSelected = func(id widget.TableCellID) {
+		if selectingFromTap {
+			return
+		}
 		if id.Row >= 0 && onSelect != nil {
 			onSelect(id.Row)
 		}
@@ -327,6 +489,41 @@ func humanFileTypeLabel(name, mime string, isFolder bool, vi bool) string {
 		return "PDF"
 	}
 	return "FILE"
+}
+
+func (ui *AppUI) makeViewModeToggle(onChange func()) (fyne.CanvasObject, func()) {
+	var listBtn, gridBtn *widget.Button
+	sync := func() {
+		if ui.viewMode == "grid" {
+			listBtn.Importance = widget.LowImportance
+			gridBtn.Importance = widget.HighImportance
+		} else {
+			listBtn.Importance = widget.HighImportance
+			gridBtn.Importance = widget.LowImportance
+		}
+		listBtn.Refresh()
+		gridBtn.Refresh()
+	}
+	listBtn = widget.NewButtonWithIcon("", theme.ListIcon(), func() {
+		if ui.viewMode != "list" {
+			ui.viewMode = "list"
+			sync()
+			if onChange != nil {
+				onChange()
+			}
+		}
+	})
+	gridBtn = widget.NewButtonWithIcon("", theme.GridIcon(), func() {
+		if ui.viewMode != "grid" {
+			ui.viewMode = "grid"
+			sync()
+			if onChange != nil {
+				onChange()
+			}
+		}
+	})
+	sync()
+	return container.NewHBox(listBtn, gridBtn), sync
 }
 
 func formatTimestampShort(iso string) string {

@@ -46,7 +46,7 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 		keyIDByLabel = map[string]string{}
 		var recOpts, signOpts []string
 		for _, k := range snap.Keyring {
-			lbl := fmt.Sprintf("%s (%s)", k.PrimaryUserID, k.ID)
+			lbl := keyLabelWithID(k)
 			keyIDByLabel[lbl] = k.ID
 			recOpts = append(recOpts, lbl)
 			if k.Kind == "keypair" {

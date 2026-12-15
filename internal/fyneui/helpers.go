@@ -6,11 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image/color"
+	"sort"
 	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/i18n"
 	"github.com/keynix-app/keynix/internal/pgp"
@@ -177,7 +181,7 @@ func (ui *AppUI) resolveDecryptPassphrases(
 		}
 	}
 	first := cands[0]
-	ui.promptPassphrase(fmt.Sprintf("%s — %s (%s)", ui.tr("Giải mã bằng khóa", "Unlock Key"), first.PrimaryUserID, first.ID), func(pass string) {
+	ui.promptPassphrase(fmt.Sprintf("%s — %s (%s)", ui.tr("Giải mã bằng khóa", "Unlock Key"), keyDisplayName(first), first.ID), func(pass string) {
 		ui.store.CachePassphrase(first.ID, pass)
 		onReady(map[string]string{first.ID: pass}, "")
 	})
@@ -198,7 +202,7 @@ func (ui *AppUI) addMonitoredItem(
 		lbl := rid
 		for _, k := range snap.Keyring {
 			if k.ID == rid {
-				lbl = k.PrimaryUserID
+				lbl = keyDisplayName(k)
 				break
 			}
 		}
@@ -256,4 +260,317 @@ func keyValidityLabel(k pgp.StoredKey, vi bool) string {
 		return "Hợp lệ"
 	}
 	return "Valid"
+}
+
+type keyTrustInfo struct {
+	Value string
+	Label string
+	Desc  string
+	Badge color.Color
+}
+
+var keyTrustOrder = []string{"ultimate", "full", "marginal", "unknown", "never"}
+
+func effectiveOwnerTrust(k pgp.StoredKey) string {
+	t := strings.ToLower(strings.TrimSpace(k.OwnerTrust))
+	if t == "" {
+		if k.Kind == "keypair" {
+			return "ultimate"
+		}
+		return "unknown"
+	}
+	return t
+}
+
+func keyTrustDetails(trust string, vi bool) keyTrustInfo {
+	switch strings.ToLower(strings.TrimSpace(trust)) {
+	case "ultimate":
+		if vi {
+			return keyTrustInfo{
+				Value: "ultimate",
+				Label: "Tuyệt đối",
+				Desc:  "Khóa cá nhân của bạn; tin cậy hoàn toàn cho mọi chữ ký và chứng thực khóa.",
+				Badge: ColorSwatchLilac,
+			}
+		}
+		return keyTrustInfo{
+			Value: "ultimate",
+			Label: "Ultimate",
+			Desc:  "Your own key; trusted unconditionally for encryption, signing, and key certifications.",
+			Badge: ColorSwatchLilac,
+		}
+	case "full":
+		if vi {
+			return keyTrustInfo{
+				Value: "full",
+				Label: "Đầy đủ",
+				Desc:  "Đã đối chiếu fingerprint trực tiếp; tin cậy hoàn toàn khi mã hóa và xác thực chữ ký.",
+				Badge: ColorSwatchMint,
+			}
+		}
+		return keyTrustInfo{
+			Value: "full",
+			Label: "Full",
+			Desc:  "Fingerprint verified directly; fully trusted for encrypting files and verifying signatures.",
+			Badge: ColorSwatchMint,
+		}
+	case "marginal":
+		if vi {
+			return keyTrustInfo{
+				Value: "marginal",
+				Label: "Một phần",
+				Desc:  "Tin cậy có điều kiện; nên kiểm tra thêm trước khi gửi dữ liệu nhạy cảm.",
+				Badge: ColorSwatchAmber,
+			}
+		}
+		return keyTrustInfo{
+			Value: "marginal",
+			Label: "Marginal",
+			Desc:  "Conditionally trusted; verify the fingerprint again before sending sensitive data.",
+			Badge: ColorSwatchAmber,
+		}
+	case "never":
+		if vi {
+			return keyTrustInfo{
+				Value: "never",
+				Label: "Không tin cậy",
+				Desc:  "Từ chối tin cậy khóa này (nghi ngờ giả mạo hoặc đã ngừng sử dụng).",
+				Badge: ColorSwatchCoral,
+			}
+		}
+		return keyTrustInfo{
+			Value: "never",
+			Label: "Never",
+			Desc:  "Explicitly untrusted; do not rely on this key for encryption or signature verification.",
+			Badge: ColorSwatchCoral,
+		}
+	default:
+		if vi {
+			return keyTrustInfo{
+				Value: "unknown",
+				Label: "Chưa xác định",
+				Desc:  "Chưa xác minh chủ sở hữu; hãy đối chiếu fingerprint qua kênh riêng trước khi dùng.",
+				Badge: ColorSwatchSky,
+			}
+		}
+		return keyTrustInfo{
+			Value: "unknown",
+			Label: "Unknown",
+			Desc:  "Owner not yet verified; compare the fingerprint out-of-band before trusting this key.",
+			Badge: ColorSwatchSky,
+		}
+	}
+}
+
+func keyTrustChoices(vi bool) []choice {
+	opts := make([]choice, 0, len(keyTrustOrder))
+	for _, val := range keyTrustOrder {
+		info := keyTrustDetails(val, vi)
+		opts = append(opts, choice{
+			value: val,
+			label: fmt.Sprintf("%s (%s)", info.Label, val),
+		})
+	}
+	return opts
+}
+
+func (ui *AppUI) setKeyOwnerTrust(keyID, trust string) {
+	_ = ui.store.Update(func(d *vault.VaultData) error {
+		for i := range d.Keyring {
+			if d.Keyring[i].ID == keyID {
+				d.Keyring[i].OwnerTrust = trust
+				break
+			}
+		}
+		return nil
+	})
+	if ui.selectedItem != nil && ui.selectedItem.Kind == "key" && ui.selectedItem.Key != nil && ui.selectedItem.Key.ID == keyID {
+		updated := *ui.selectedItem.Key
+		updated.OwnerTrust = trust
+		ui.selectedItem.Key = &updated
+	}
+	ui.refreshAll()
+}
+
+func (ui *AppUI) buildKeyTrustEditor(k pgp.StoredKey) fyne.CanvasObject {
+	vi := ui.lang() == "vi"
+	cur := effectiveOwnerTrust(k)
+	info := keyTrustDetails(cur, vi)
+
+	badgeHost := container.NewStack(ui.makePillBadge(info.Label, info.Badge, ColorLightText))
+	descView := ui.makeMutedWrap(info.Desc)
+
+	trustSelect, trustValue := newChoiceSelect(keyTrustChoices(vi), cur)
+	trustSelect.OnChanged = func(string) {
+		val := trustValue()
+		next := keyTrustDetails(val, ui.lang() == "vi")
+		badgeHost.Objects = []fyne.CanvasObject{ui.makePillBadge(next.Label, next.Badge, ColorLightText)}
+		badgeHost.Refresh()
+		if len(descView.Segments) > 0 {
+			if seg, ok := descView.Segments[0].(*widget.TextSegment); ok {
+				seg.Text = next.Desc
+				descView.Refresh()
+			}
+		}
+		ui.setKeyOwnerTrust(k.ID, val)
+	}
+
+	return ui.makeCard(container.NewVBox(
+		container.NewBorder(nil, nil, ui.makeHeading(ui.tr("Độ tin cậy (Trust)", "Key Trust"), 13), badgeHost),
+		trustSelect,
+		descView,
+	), nil)
+}
+
+func keyDisplayName(k pgp.StoredKey) string {
+	if a := strings.TrimSpace(k.Alias); a != "" {
+		return a
+	}
+	if u := strings.TrimSpace(k.PrimaryUserID); u != "" {
+		return u
+	}
+	if n := strings.TrimSpace(k.Name); n != "" {
+		return n
+	}
+	return k.ID
+}
+
+func keyLabelWithID(k pgp.StoredKey) string {
+	return fmt.Sprintf("%s (%s)", keyDisplayName(k), k.ID)
+}
+
+func normalizeKeyTags(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		t := strings.TrimSpace(part)
+		if t == "" {
+			continue
+		}
+		low := strings.ToLower(t)
+		if seen[low] {
+			continue
+		}
+		seen[low] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func keyHasTag(k pgp.StoredKey, tag string) bool {
+	if tag == "" {
+		return true
+	}
+	want := strings.ToLower(strings.TrimSpace(tag))
+	for _, t := range k.Tags {
+		if strings.ToLower(strings.TrimSpace(t)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func collectAllKeyTags(keyring []pgp.StoredKey) []string {
+	seen := map[string]string{}
+	for _, k := range keyring {
+		for _, t := range k.Tags {
+			trimmed := strings.TrimSpace(t)
+			if trimmed == "" {
+				continue
+			}
+			low := strings.ToLower(trimmed)
+			if _, ok := seen[low]; !ok {
+				seen[low] = trimmed
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, v := range seen {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i]) < strings.ToLower(out[j])
+	})
+	return out
+}
+
+func (ui *AppUI) setKeyAliasAndTags(keyID, alias string, tags []string) {
+	cleanAlias := strings.TrimSpace(alias)
+	cleanTags := append([]string(nil), tags...)
+	_ = ui.store.Update(func(d *vault.VaultData) error {
+		for i := range d.Keyring {
+			if d.Keyring[i].ID == keyID {
+				d.Keyring[i].Alias = cleanAlias
+				d.Keyring[i].Tags = cleanTags
+				break
+			}
+		}
+		return nil
+	})
+	if ui.selectedItem != nil && ui.selectedItem.Kind == "key" && ui.selectedItem.Key != nil && ui.selectedItem.Key.ID == keyID {
+		updated := *ui.selectedItem.Key
+		updated.Alias = cleanAlias
+		updated.Tags = cleanTags
+		ui.selectedItem.Title = keyDisplayName(updated)
+		ui.selectedItem.Key = &updated
+	}
+	ui.refreshAll()
+}
+
+func (ui *AppUI) buildKeyIdentityAndTagsEditor(k pgp.StoredKey) fyne.CanvasObject {
+	aliasEntry := widget.NewEntry()
+	aliasEntry.SetText(k.Alias)
+	aliasEntry.SetPlaceHolder(ui.tr("Đặt tên gợi nhớ (vd: Đối tác ABC)...", "Custom display name (e.g. Partner ABC)..."))
+
+	tagsEntry := widget.NewEntry()
+	tagsEntry.SetText(strings.Join(k.Tags, ", "))
+	tagsEntry.SetPlaceHolder(ui.tr("Nhập tag, cách nhau dấu phẩy (vd: Đối tác, ABC)...", "Comma-separated tags (e.g. Partner, ABC)..."))
+
+	save := func() {
+		parsedTags := normalizeKeyTags(tagsEntry.Text)
+		ui.setKeyAliasAndTags(k.ID, aliasEntry.Text, parsedTags)
+		ui.notify(ui.tr("Đã lưu tên hiển thị & tag cho khóa.", "Saved display name & tags."))
+	}
+	aliasEntry.OnSubmitted = func(string) { save() }
+	tagsEntry.OnSubmitted = func(string) { save() }
+
+	saveBtn := widget.NewButtonWithIcon(ui.tr("Lưu tên & Tag", "Save Name & Tags"), theme.ConfirmIcon(), save)
+	saveBtn.Importance = widget.MediumImportance
+
+	var quickBox fyne.CanvasObject = container.NewHBox()
+	if snap, err := ui.store.Snapshot(); err == nil {
+		existing := collectAllKeyTags(snap.Keyring)
+		if len(existing) > 0 {
+			var chips []fyne.CanvasObject
+			for _, t := range existing {
+				tagVal := t
+				chip := widget.NewButton("+ "+tagVal, func() {
+					cur := normalizeKeyTags(tagsEntry.Text)
+					for _, c := range cur {
+						if strings.EqualFold(c, tagVal) {
+							return
+						}
+					}
+					cur = append(cur, tagVal)
+					tagsEntry.SetText(strings.Join(cur, ", "))
+				})
+				chip.Importance = widget.LowImportance
+				chips = append(chips, chip)
+			}
+			quickBox = container.NewVBox(
+				ui.makeMutedText(ui.tr("Thêm nhanh tag có sẵn:", "Quick add existing tags:"), 11),
+				container.NewGridWrap(fyne.NewSize(130, 30), chips...),
+			)
+		}
+	}
+
+	return ui.makeCard(container.NewVBox(
+		ui.makeHeading(ui.tr("Tên hiển thị & Phân loại (Tag)", "Display Name & Tags"), 13),
+		ui.makeMutedText(ui.tr("Tên hiển thị (thay cho User ID mặc định):", "Display name (overrides certificate User ID):"), 11.5),
+		aliasEntry,
+		ui.makeMutedText(ui.tr("Thẻ phân loại (Tag):", "Tags:"), 11.5),
+		tagsEntry,
+		quickBox,
+		saveBtn,
+	), nil)
 }

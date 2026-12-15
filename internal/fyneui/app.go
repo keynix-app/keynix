@@ -69,6 +69,9 @@ type AppUI struct {
 	openMonitorEditor func(id string)
 	triggerCloudLoad  func(provider string)
 	refreshLocal      func(dir string)
+	reloadLocal       func() // đọc lại thư mục đang mở trong Tệp của tôi
+	setLocalProgress  func(active bool, title, detail string, ratio float64)
+	progressGen       int64
 }
 
 func Run(store *vault.Store) {
@@ -194,19 +197,71 @@ func (ui *AppUI) autoLockLoop() {
 	}
 }
 
-// lockNow wipes the vault from memory, clears sensitive clipboard content and shows the unlock screen.
+// lockNow wipes the vault from memory, clears sensitive UI/clipboard state and shows the unlock screen.
 func (ui *AppUI) lockNow() {
 	ui.bgStarted = false
+	ui.progressGen++
 	if ui.clipClearToken != 0 {
 		ui.win.Clipboard().SetContent("")
 		ui.clipClearToken = 0
 	}
+	ui.selectedItem = nil
+	ui.batchQueue = nil
+	ui.inspectorOpen = false
+	ui.searchQuery = ""
+	ui.homeView = nil
+	ui.localView = nil
+	ui.cloudViews = nil
+	ui.monitoredView = nil
+	ui.notepadView = nil
+	ui.keyringView = nil
+	ui.refreshFns = nil
+	ui.sidebarHost = nil
+	ui.centerHost = nil
+	ui.inspectorHost = nil
+	ui.bodySplit = nil
+	ui.setNotepadContent = nil
+	ui.openMonitorEditor = nil
+	ui.triggerCloudLoad = nil
+	ui.refreshLocal = nil
+	ui.reloadLocal = nil
+	ui.setLocalProgress = nil
 	ui.store.Lock()
 	ui.showVaultGate()
 }
 
+func inspectorMatchesNav(item *InspectorItem, navID string) bool {
+	if item == nil {
+		return false
+	}
+	switch navID {
+	case "local":
+		return item.Kind == "local"
+	case "keyring":
+		return item.Kind == "key"
+	case "monitored":
+		return item.Kind == "monitored"
+	case "home", "notepad":
+		return false
+	default:
+		return item.Kind == "cloud" && item.Cloud != nil && item.Cloud.Provider == navID
+	}
+}
+
 func (ui *AppUI) switchNav(navID string) {
+	prevNav := ui.activeNav
 	ui.activeNav = navID
+	if navID != prevNav {
+		if ui.selectedItem != nil && !inspectorMatchesNav(ui.selectedItem, navID) {
+			ui.selectedItem = nil
+			ui.inspectorOpen = false
+			ui.layoutThreePane()
+			ui.renderInspector()
+		} else if ui.selectedItem == nil && ui.inspectorOpen && !(navID == "local" && len(ui.batchQueue) > 0) {
+			ui.inspectorOpen = false
+			ui.layoutThreePane()
+		}
+	}
 	ui.renderSidebar()
 	ui.renderCenter()
 	if _, ok := cloud.GetBackend(navID); ok && ui.triggerCloudLoad != nil {
@@ -505,10 +560,14 @@ func (ui *AppUI) showQuickSearchDialog() {
 		hits = nil
 		ql := strings.ToLower(strings.TrimSpace(q))
 		for _, k := range snap.Keyring {
-			if ql == "" || strings.Contains(strings.ToLower(k.PrimaryUserID), ql) || strings.Contains(strings.ToLower(k.ID), ql) {
+			if ql == "" ||
+				strings.Contains(strings.ToLower(k.Alias), ql) ||
+				strings.Contains(strings.ToLower(k.PrimaryUserID), ql) ||
+				strings.Contains(strings.ToLower(strings.Join(k.Tags, " ")), ql) ||
+				strings.Contains(strings.ToLower(k.ID), ql) {
 				kc := k
 				hits = append(hits, hit{
-					label: fmt.Sprintf("[%s %s] %s", ui.tr("Khóa", "Key"), kc.ID, kc.PrimaryUserID),
+					label: fmt.Sprintf("[%s %s] %s", ui.tr("Khóa", "Key"), kc.ID, keyDisplayName(kc)),
 					act: func() {
 						ui.selectKeyInspector(kc)
 						ui.switchNav("keyring")

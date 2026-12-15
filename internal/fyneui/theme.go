@@ -26,6 +26,9 @@ var keyIconBytes []byte
 //go:embed assets/globe.svg
 var globeIconBytes []byte
 
+//go:embed assets/lock.svg
+var lockIconBytes []byte
+
 var (
 	resRegular = fyne.NewStaticResource("Carlito-Regular.ttf", fontRegularBytes)
 	resBold    = fyne.NewStaticResource("Carlito-Bold.ttf", fontBoldBytes)
@@ -34,6 +37,7 @@ var (
 	// Monochrome SVG icons recoloured to the theme foreground.
 	resKeyIcon   = theme.NewThemedResource(fyne.NewStaticResource("key.svg", keyIconBytes))
 	resGlobeIcon = theme.NewThemedResource(fyne.NewStaticResource("globe.svg", globeIconBytes))
+	resLockIcon  = theme.NewThemedResource(fyne.NewStaticResource("lock.svg", lockIconBytes))
 )
 
 // AppIconResource returns the embedded PNG logo used for window/taskbar icons.
@@ -68,14 +72,8 @@ var (
 	ColorDarkMuted   = color.NRGBA{R: 142, G: 146, B: 155, A: 255} // #8E929B
 
 	// Neutral & muted semantic tones
-	ColorCatDocs      = color.NRGBA{R: 46, G: 139, B: 87, A: 255}
-	ColorCatDocsTint  = color.NRGBA{R: 46, G: 139, B: 87, A: 22}
-	ColorCatMedia     = color.NRGBA{R: 72, G: 118, B: 168, A: 255}
-	ColorCatMediaTint = color.NRGBA{R: 72, G: 118, B: 168, A: 22}
-	ColorCatEnc       = color.NRGBA{R: 217, G: 39, B: 46, A: 255}
-	ColorCatEncTint   = color.NRGBA{R: 217, G: 39, B: 46, A: 20}
-	ColorCatKey       = color.NRGBA{R: 168, G: 120, B: 50, A: 255}
-	ColorCatKeyTint   = color.NRGBA{R: 168, G: 120, B: 50, A: 22}
+	ColorCatDocs = color.NRGBA{R: 46, G: 139, B: 87, A: 255}
+	ColorCatKey  = color.NRGBA{R: 168, G: 120, B: 50, A: 255}
 
 	ColorSwatchAmber = color.NRGBA{R: 244, G: 235, B: 216, A: 255}
 	ColorSwatchCoral = color.NRGBA{R: 247, G: 226, B: 226, A: 255}

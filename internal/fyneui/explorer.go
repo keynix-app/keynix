@@ -3,14 +3,15 @@ package fyneui
 import (
 	"context"
 	"fmt"
-	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/cloud"
@@ -56,23 +57,41 @@ func matchesCategoryFilter(name string, isDir bool, cat string) bool {
 	return true
 }
 
-func classifyLocalSwatch(name string, isDir bool) (tag string, swatch, tint color.Color, icon fyne.Resource) {
+func isEncryptedFileExt(name string, isDir bool) bool {
 	if isDir {
-		return "DIR", ColorSwatchAmber, ColorCatKeyTint, theme.FolderIcon()
+		return false
 	}
-	ext := strings.ToLower(filepath.Ext(name))
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".sig.asc") {
+		return false
+	}
+	ext := filepath.Ext(lower)
+	return ext == ".pgp" || ext == ".gpg" || ext == ".asc"
+}
+
+func classifyLocalIcon(name string, isDir bool) (tag string, icon fyne.Resource) {
+	if isDir {
+		return "DIR", theme.FolderIcon()
+	}
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".sig.asc") {
+		return "SIG", theme.DocumentCreateIcon()
+	}
+	ext := filepath.Ext(lower)
 	switch ext {
-	case ".pgp", ".gpg", ".asc", ".sig":
-		return strings.ToUpper(strings.TrimPrefix(ext, ".")), ColorSwatchLilac, ColorCatEncTint, theme.ConfirmIcon()
+	case ".pgp", ".gpg", ".asc":
+		return strings.ToUpper(strings.TrimPrefix(ext, ".")), resLockIcon
+	case ".sig":
+		return "SIG", theme.DocumentCreateIcon()
 	case ".pdf", ".doc", ".docx", ".txt", ".md", ".json", ".csv":
-		return strings.ToUpper(strings.TrimPrefix(ext, ".")), ColorSwatchMint, ColorCatDocsTint, theme.DocumentIcon()
+		return strings.ToUpper(strings.TrimPrefix(ext, ".")), theme.DocumentIcon()
 	case ".png", ".jpg", ".jpeg", ".mp4", ".zip":
-		return strings.ToUpper(strings.TrimPrefix(ext, ".")), ColorSwatchSky, ColorCatMediaTint, theme.FileImageIcon()
+		return strings.ToUpper(strings.TrimPrefix(ext, ".")), theme.FileImageIcon()
 	default:
 		if ext == "" {
-			return "FILE", ColorSwatchSky, ColorCatMediaTint, theme.FileIcon()
+			return "FILE", theme.FileIcon()
 		}
-		return strings.ToUpper(strings.TrimPrefix(ext, ".")), ColorSwatchCoral, ColorCatKeyTint, theme.FileIcon()
+		return strings.ToUpper(strings.TrimPrefix(ext, ".")), theme.FileIcon()
 	}
 }
 
@@ -201,17 +220,21 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 			}
 			mc := m
 			tag := ui.tr("ĐỒNG BỘ", "SYNC")
-			swatch := ColorSwatchMint
 			if mc.IsDirty {
 				tag = ui.tr("ĐÃ SỬA", "EDITED")
-				swatch = ColorSwatchCoral
 			}
-			cards = append(cards, ui.makeExplorerCard(mc.DecryptedName, mc.SourceType, tag, swatch, ColorCatEncTint, theme.DocumentIcon(), false, func() {
-				ui.setSelectedItem(&InspectorItem{
-					Kind:      "monitored",
-					Title:     mc.DecryptedName,
-					Monitored: &mc,
-				})
+			cards = append(cards, ui.makeExplorerItemCard(explorerCardOpts{
+				Title: mc.DecryptedName,
+				Meta:  mc.SourceType,
+				Tag:   tag,
+				Icon:  theme.DocumentIcon(),
+				OnTap: func() {
+					ui.setSelectedItem(&InspectorItem{
+						Kind:      "monitored",
+						Title:     mc.DecryptedName,
+						Monitored: &mc,
+					})
+				},
 			}))
 			if len(cards) >= 4 {
 				break
@@ -225,17 +248,32 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 				continue
 			}
 			itCopy := it
-			tag, swatch, acc, ico := classifyLocalSwatch(itCopy.Name, itCopy.IsDirectory)
+			tag, ico := classifyLocalIcon(itCopy.Name, itCopy.IsDirectory)
 			meta := formatBytesHuman(itCopy.Size)
 			if itCopy.IsDirectory {
 				meta = ui.tr("Thư mục", "Folder")
 			}
-			cards = append(cards, ui.makeExplorerCard(itCopy.Name, meta, tag, swatch, acc, ico, false, func() {
-				ui.setSelectedItem(&InspectorItem{
-					Kind:  "local",
-					Title: itCopy.Name,
-					Local: &itCopy,
-				})
+			cards = append(cards, ui.makeExplorerItemCard(explorerCardOpts{
+				Title:     itCopy.Name,
+				Meta:      meta,
+				Tag:       tag,
+				Icon:      ico,
+				Encrypted: isEncryptedFileExt(itCopy.Name, itCopy.IsDirectory),
+				OnTap: func() {
+					ui.setSelectedItem(&InspectorItem{
+						Kind:  "local",
+						Title: itCopy.Name,
+						Local: &itCopy,
+					})
+				},
+				OnDoubleTap: func() {
+					if itCopy.IsDirectory {
+						ui.switchNav("local")
+						if ui.refreshLocal != nil {
+							ui.refreshLocal(itCopy.Path)
+						}
+					}
+				},
 			}))
 		}
 
@@ -260,73 +298,226 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 	return container.NewVScroll(homeBody)
 }
 
+type pathCrumb struct {
+	Label string
+	Path  string
+}
+
+func splitPathCrumbs(dir string) []pathCrumb {
+	clean := filepath.Clean(dir)
+	if clean == "" || clean == "." {
+		return nil
+	}
+	vol := filepath.VolumeName(clean)
+	rest := strings.TrimPrefix(clean, vol)
+	sep := string(filepath.Separator)
+	var crumbs []pathCrumb
+	if vol != "" {
+		rootPath := vol + sep
+		crumbs = append(crumbs, pathCrumb{Label: vol, Path: rootPath})
+		rest = strings.TrimPrefix(rest, sep)
+		cur := rootPath
+		for _, part := range strings.Split(rest, sep) {
+			if part == "" {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			crumbs = append(crumbs, pathCrumb{Label: part, Path: cur})
+		}
+		return crumbs
+	}
+	if strings.HasPrefix(clean, sep) {
+		crumbs = append(crumbs, pathCrumb{Label: sep, Path: sep})
+		rest = strings.TrimPrefix(rest, sep)
+		cur := sep
+		for _, part := range strings.Split(rest, sep) {
+			if part == "" {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			crumbs = append(crumbs, pathCrumb{Label: part, Path: cur})
+		}
+		return crumbs
+	}
+	cur := ""
+	for _, part := range strings.Split(clean, sep) {
+		if part == "" {
+			continue
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		crumbs = append(crumbs, pathCrumb{Label: part, Path: cur})
+	}
+	return crumbs
+}
+
 func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 	var curDir, parentDir string
 	var allItems []cloud.LocalEntry
 	var filteredItems []cloud.LocalEntry
 	var selectedPath string
+	checked := map[string]bool{}
+	var updateSelectionBar func()
+	setChecked := func(path string, on bool) {
+		if on {
+			checked[path] = true
+		} else {
+			delete(checked, path)
+		}
+	}
 
-	pathLabel := widget.NewLabel("")
-	pathLabel.TextStyle = fyne.TextStyle{Bold: true}
-	pathLabel.Truncation = fyne.TextTruncateEllipsis
+	crumbRow := container.NewHBox()
+	_, _, subtleBg, borderCol, _, _ := ui.paletteColors()
+	addrBg := canvas.NewRectangle(subtleBg)
+	addrBg.CornerRadius = 6
+	addrBg.StrokeColor = borderCol
+	addrBg.StrokeWidth = 1
+	addrBar := container.NewStack(
+		addrBg,
+		container.New(layout.NewCustomPaddedLayout(2, 2, 8, 8), crumbRow),
+	)
+	var upBtn *widget.Button
+	var loadDir func(target string)
+	renderBreadcrumbs := func() {
+		_, _, sBg, bCol, _, _ := ui.paletteColors()
+		addrBg.FillColor = sBg
+		addrBg.StrokeColor = bCol
+		addrBg.Refresh()
+
+		crumbs := splitPathCrumbs(curDir)
+		if len(crumbs) > 5 {
+			collapsed := make([]pathCrumb, 0, 6)
+			collapsed = append(collapsed, crumbs[0])
+			collapsed = append(collapsed, pathCrumb{Label: "…", Path: crumbs[len(crumbs)-5].Path})
+			collapsed = append(collapsed, crumbs[len(crumbs)-4:]...)
+			crumbs = collapsed
+		}
+		var objs []fyne.CanvasObject
+		for i, c := range crumbs {
+			if i > 0 {
+				objs = append(objs, ui.makeMutedText("›", 12.5))
+			}
+			if i == len(crumbs)-1 {
+				curLbl := widget.NewLabel(c.Label)
+				curLbl.TextStyle = fyne.TextStyle{Bold: true}
+				curLbl.Truncation = fyne.TextTruncateEllipsis
+				objs = append(objs, curLbl)
+			} else {
+				target := c.Path
+				btn := widget.NewButton(c.Label, func() {
+					if loadDir != nil {
+						loadDir(target)
+					}
+				})
+				btn.Importance = widget.LowImportance
+				objs = append(objs, btn)
+			}
+		}
+		crumbRow.Objects = objs
+		crumbRow.Refresh()
+		if upBtn != nil {
+			if parentDir == "" || parentDir == curDir {
+				upBtn.Disable()
+			} else {
+				upBtn.Enable()
+			}
+		}
+	}
 
 	gridHolder := container.NewGridWrap(fyne.NewSize(200, 92))
 	gridScroll := container.NewVScroll(gridHolder)
 
-	var loadDir func(target string)
-	listTable := makeDataTable(
+	var renderItems func()
+	var listTable *widget.Table
+	selectEntry := func(it cloud.LocalEntry) {
+		selectedPath = it.Path
+		ui.setSelectedItem(&InspectorItem{
+			Kind:  "local",
+			Title: it.Name,
+			Local: &it,
+		})
+	}
+	listTable = makeExplorerTable(
 		[]tableColumn{
-			{Header: ui.tr("Tên tệp", "Name"), Width: 300},
-			{Header: ui.tr("Loại", "Type"), Width: 95},
+			{Header: ui.tr("Tên tệp", "Name"), Width: 330},
+			{Header: ui.tr("Loại", "Type"), Width: 105},
 			{Header: ui.tr("Kích thước", "Size"), Width: 110},
 			{Header: ui.tr("Cập nhật", "Modified"), Width: 155},
 		},
 		func() int { return len(filteredItems) },
-		func(row, col int, ico *widget.Icon, lbl *widget.Label) {
-			it := filteredItems[row]
-			if col == 0 {
-				_, _, _, res := classifyLocalSwatch(it.Name, it.IsDirectory)
-				ico.SetResource(res)
-				ico.Show()
-			} else {
-				ico.Hide()
+		func(row int) bool {
+			if row < 0 || row >= len(filteredItems) {
+				return false
 			}
+			return checked[filteredItems[row].Path]
+		},
+		func(row, col int, ico *widget.Icon, lbl *widget.Label) {
+			if row < 0 || row >= len(filteredItems) {
+				ico.Hide()
+				lbl.SetText("")
+				return
+			}
+			it := filteredItems[row]
 			switch col {
 			case 0:
+				_, res := classifyLocalIcon(it.Name, it.IsDirectory)
+				ico.SetResource(res)
+				ico.Show()
 				lbl.SetText(it.Name)
 			case 1:
+				if isEncryptedFileExt(it.Name, it.IsDirectory) {
+					ico.SetResource(resLockIcon)
+					ico.Show()
+				} else {
+					ico.Hide()
+				}
 				lbl.SetText(humanFileTypeLabel(it.Name, "", it.IsDirectory, ui.lang() == "vi"))
 			case 2:
+				ico.Hide()
 				if it.IsDirectory {
 					lbl.SetText("—")
 				} else {
 					lbl.SetText(formatBytesHuman(it.Size))
 				}
 			case 3:
+				ico.Hide()
 				lbl.SetText(formatTimestampShort(it.ModifiedTime))
+			}
+		},
+		func(row int, isOn bool) {
+			if row < 0 || row >= len(filteredItems) {
+				return
+			}
+			setChecked(filteredItems[row].Path, isOn)
+			if updateSelectionBar != nil {
+				updateSelectionBar()
 			}
 		},
 		func(row int) {
 			if row < 0 || row >= len(filteredItems) {
 				return
 			}
+			selectEntry(filteredItems[row])
+		},
+		func(row int) {
+			if row < 0 || row >= len(filteredItems) {
+				return
+			}
 			it := filteredItems[row]
-			if it.IsDirectory && selectedPath == it.Path && loadDir != nil {
+			if it.IsDirectory && loadDir != nil {
 				loadDir(it.Path)
 				return
 			}
-			selectedPath = it.Path
-			ui.setSelectedItem(&InspectorItem{
-				Kind:  "local",
-				Title: it.Name,
-				Local: &it,
-			})
+			selectEntry(it)
 		},
 	)
 
 	contentHolder := container.NewStack(listTable)
 
-	renderItems := func() {
+	renderItems = func() {
 		filteredItems = nil
 		ql := strings.ToLower(strings.TrimSpace(ui.searchQuery))
 		for _, it := range allItems {
@@ -346,23 +537,35 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 			var cards []fyne.CanvasObject
 			for _, it := range filteredItems {
 				itCopy := it
-				tag, swatch, acc, ico := classifyLocalSwatch(itCopy.Name, itCopy.IsDirectory)
+				tag, ico := classifyLocalIcon(itCopy.Name, itCopy.IsDirectory)
 				meta := formatBytesHuman(itCopy.Size)
 				if itCopy.IsDirectory {
 					meta = ui.tr("Thư mục", "Folder")
 				}
-				selected := itCopy.Path == selectedPath
-				cards = append(cards, ui.makeExplorerCard(itCopy.Name, meta, tag, swatch, acc, ico, selected, func() {
-					if itCopy.IsDirectory && selectedPath == itCopy.Path {
-						ui.refreshLocal(itCopy.Path)
-						return
-					}
-					selectedPath = itCopy.Path
-					ui.setSelectedItem(&InspectorItem{
-						Kind:  "local",
-						Title: itCopy.Name,
-						Local: &itCopy,
-					})
+				cards = append(cards, ui.makeExplorerItemCard(explorerCardOpts{
+					Title:     itCopy.Name,
+					Meta:      meta,
+					Tag:       tag,
+					Icon:      ico,
+					Encrypted: isEncryptedFileExt(itCopy.Name, itCopy.IsDirectory),
+					Selected:  itCopy.Path == selectedPath,
+					ShowCheck: true,
+					Checked:   checked[itCopy.Path],
+					OnCheck: func(isOn bool) {
+						setChecked(itCopy.Path, isOn)
+						if updateSelectionBar != nil {
+							updateSelectionBar()
+						}
+					},
+					OnTap: func() {
+						selectEntry(itCopy)
+						renderItems()
+					},
+					OnDoubleTap: func() {
+						if itCopy.IsDirectory && loadDir != nil {
+							loadDir(itCopy.Path)
+						}
+					},
 				}))
 			}
 			gridHolder.Objects = cards
@@ -378,54 +581,142 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 			ui.notify(err.Error())
 			return
 		}
+		if cp != curDir {
+			clear(checked)
+			selectedPath = ""
+			listTable.UnselectAll()
+			if curDir != "" && ui.selectedItem != nil && ui.selectedItem.Kind == "local" {
+				ui.selectedItem = nil
+				ui.inspectorOpen = false
+				ui.layoutThreePane()
+				ui.renderInspector()
+			}
+		} else {
+			// Cùng thư mục (làm mới): giữ dấu chọn của các mục còn tồn tại.
+			still := map[string]bool{}
+			for _, it := range items {
+				still[it.Path] = true
+			}
+			for p := range checked {
+				if !still[p] {
+					delete(checked, p)
+				}
+			}
+		}
 		curDir = cp
 		parentDir = pp
 		allItems = items
-		pathLabel.SetText(cp)
+		renderBreadcrumbs()
 		renderItems()
+		if updateSelectionBar != nil {
+			updateSelectionBar()
+		}
 	}
 	ui.refreshLocal = loadDir
-	loadDir("")
+	ui.reloadLocal = func() { loadDir(curDir) }
 
-	upBtn := widget.NewButtonWithIcon(ui.tr("Lên", "Up"), theme.NavigateBackIcon(), func() {
+	reloadBtn := widget.NewButtonWithIcon("", theme.ViewRefreshIcon(), func() { loadDir(curDir) })
+	reloadBtn.Importance = widget.LowImportance
+
+	upBtn = widget.NewButtonWithIcon("", theme.NavigateBackIcon(), func() {
 		if parentDir != "" && parentDir != curDir {
 			loadDir(parentDir)
 		}
 	})
-	homeBtn := widget.NewButtonWithIcon(ui.tr("Thư mục Home", "Home"), theme.HomeIcon(), func() { loadDir("") })
-	pickFileBtn := widget.NewButtonWithIcon(ui.tr("Chọn tệp", "Pick File"), theme.FileIcon(), func() {
-		dialog.ShowFileOpen(func(rc fyne.URIReadCloser, err error) {
-			if err != nil || rc == nil {
-				return
+	upBtn.Importance = widget.LowImportance
+	homeBtn := widget.NewButtonWithIcon("", theme.HomeIcon(), func() { loadDir("") })
+	homeBtn.Importance = widget.LowImportance
+
+	loadDir("")
+
+	encryptSelBtn := widget.NewButtonWithIcon(ui.tr("Mã hóa đã chọn", "Encrypt Selected"), theme.DocumentSaveIcon(), func() {
+		var paths []string
+		isSingleDir := false
+		for _, it := range allItems { // giữ thứ tự như danh sách
+			if checked[it.Path] {
+				paths = append(paths, it.Path)
+				isSingleDir = it.IsDirectory
 			}
-			_ = rc.Close()
-			ui.addBatchPaths([]string{rc.URI().Path()})
-		}, ui.win)
-	})
-	pickFolderBtn := widget.NewButtonWithIcon(ui.tr("Nén & Mã hóa Thư mục", "Zip & Encrypt Folder"), theme.FolderIcon(), func() {
-		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
-			if err != nil || lu == nil {
-				return
-			}
-			ui.showEncryptConfigDialog([]string{lu.Path()}, true)
-		}, ui.win)
+		}
+		if len(paths) == 0 {
+			ui.notify(ui.tr("Chưa chọn tệp nào", "No items selected"))
+			return
+		}
+		ui.showEncryptConfigDialog(paths, len(paths) == 1 && isSingleDir)
 	})
 
-	listLbl, gridLbl := ui.tr("Danh sách", "List"), ui.tr("Lưới", "Grid")
-	viewToggle := widget.NewRadioGroup([]string{listLbl, gridLbl}, func(s string) {
-		if s == listLbl {
-			ui.viewMode = "list"
+	selAllCheck := widget.NewCheck(ui.tr("Chọn tất cả", "Select all"), nil)
+	applySelectAll := func(selectAll bool) {
+		if selectAll {
+			for _, it := range filteredItems {
+				checked[it.Path] = true
+			}
 		} else {
-			ui.viewMode = "grid"
+			for _, it := range filteredItems {
+				delete(checked, it.Path)
+			}
 		}
 		renderItems()
-	})
-	viewToggle.Horizontal = true
-	if ui.viewMode == "grid" {
-		viewToggle.SetSelected(gridLbl)
-	} else {
-		viewToggle.SetSelected(listLbl)
+		updateSelectionBar()
 	}
+	selAllCheck.OnChanged = applySelectAll
+
+	updateSelectionBar = func() {
+		visibleChecked := 0
+		for _, it := range filteredItems {
+			if checked[it.Path] {
+				visibleChecked++
+			}
+		}
+		totalChecked := len(checked)
+
+		selAllCheck.OnChanged = nil
+		switch {
+		case len(filteredItems) > 0 && visibleChecked == len(filteredItems):
+			selAllCheck.Checked = true
+			selAllCheck.Partial = false
+		case visibleChecked > 0:
+			selAllCheck.Checked = false
+			selAllCheck.Partial = true
+		default:
+			selAllCheck.Checked = false
+			selAllCheck.Partial = false
+		}
+		if totalChecked > 0 {
+			selAllCheck.Text = fmt.Sprintf(ui.tr("Chọn tất cả (%d)", "Select all (%d)"), totalChecked)
+		} else {
+			selAllCheck.Text = ui.tr("Chọn tất cả", "Select all")
+		}
+		selAllCheck.Refresh()
+		selAllCheck.OnChanged = applySelectAll
+
+		if totalChecked == 0 {
+			encryptSelBtn.Disable()
+			encryptSelBtn.Hide()
+		} else {
+			singleDir := false
+			if totalChecked == 1 {
+				for _, it := range allItems {
+					if checked[it.Path] {
+						singleDir = it.IsDirectory
+						break
+					}
+				}
+			}
+			if totalChecked == 1 && !singleDir {
+				encryptSelBtn.SetText(ui.tr("Mã hóa (1)", "Encrypt (1)"))
+			} else {
+				encryptSelBtn.SetText(fmt.Sprintf(ui.tr("Nén & Mã hóa (%d)", "Zip & Encrypt (%d)"), totalChecked))
+			}
+			encryptSelBtn.Importance = widget.HighImportance
+			encryptSelBtn.Enable()
+			encryptSelBtn.Show()
+		}
+		encryptSelBtn.Refresh()
+	}
+	updateSelectionBar()
+
+	viewToggle, syncViewToggle := ui.makeViewModeToggle(renderItems)
 
 	catOpts := []choice{
 		{"all", ui.tr("Tất cả", "All")},
@@ -438,6 +729,7 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 	catFilter.OnChanged = func(string) {
 		ui.categoryFilter = catValue()
 		renderItems()
+		updateSelectionBar()
 	}
 
 	ui.refreshFns = append(ui.refreshFns, func() {
@@ -448,19 +740,56 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 				}
 			}
 		}
+		syncViewToggle()
+		renderBreadcrumbs()
 		renderItems()
+		updateSelectionBar()
 	})
 
+	progressTitle := ui.makeHeading("", 12.5)
+	progressDetail := ui.makeMutedText("", 11.5)
+	progressPct := ui.makeMutedText("0%", 11.5)
+	progressBar := widget.NewProgressBar()
+	progressBar.Min = 0
+	progressBar.Max = 1
+	progressCard := ui.makeCard(container.NewVBox(
+		container.NewBorder(nil, nil, progressTitle, progressPct),
+		progressBar,
+		progressDetail,
+	), nil)
+	progressCard.Hide()
+
+	ui.setLocalProgress = func(active bool, title, detail string, ratio float64) {
+		if !active {
+			progressCard.Hide()
+			return
+		}
+		if ratio < 0 {
+			ratio = 0
+		}
+		if ratio > 1 {
+			ratio = 1
+		}
+		progressTitle.Text = title
+		progressTitle.Refresh()
+		progressDetail.Text = detail
+		progressDetail.Refresh()
+		progressPct.Text = fmt.Sprintf("%d%%", int(ratio*100+0.5))
+		progressPct.Refresh()
+		progressBar.SetValue(ratio)
+		progressCard.Show()
+	}
+
 	row1 := container.NewBorder(nil, nil,
-		container.NewHBox(upBtn, homeBtn),
+		container.NewHBox(upBtn, homeBtn, reloadBtn),
 		viewToggle,
-		container.NewPadded(pathLabel),
+		addrBar,
 	)
 	row2 := container.NewBorder(nil, nil,
+		container.NewHBox(selAllCheck, encryptSelBtn),
 		container.NewHBox(ui.makeMutedText(ui.tr("Lọc:", "Filter:"), 12), catFilter),
-		container.NewHBox(pickFileBtn, pickFolderBtn),
 	)
-	toolbar := container.NewVBox(row1, row2, widget.NewSeparator())
+	toolbar := container.NewVBox(row1, widget.NewSeparator(), row2, widget.NewSeparator(), progressCard)
 	return container.NewBorder(toolbar, nil, nil, nil, contentHolder)
 }
 
@@ -501,8 +830,11 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 		func(row, col int, ico *widget.Icon, cellLbl *widget.Label) {
 			e := visible[row]
 			if col == 0 {
-				_, _, _, res := classifyLocalSwatch(e.Name, e.IsFolder)
+				_, res := classifyLocalIcon(e.Name, e.IsFolder)
 				ico.SetResource(res)
+				ico.Show()
+			} else if col == 1 && isEncryptedFileExt(e.Name, e.IsFolder) {
+				ico.SetResource(resLockIcon)
 				ico.Show()
 			} else {
 				ico.Hide()
@@ -558,14 +890,22 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 			var cards []fyne.CanvasObject
 			for _, e := range visible {
 				ec := e
-				tag, swatch, acc, ico := classifyLocalSwatch(ec.Name, ec.IsFolder)
-				cards = append(cards, ui.makeExplorerCard(ec.Name, formatBytesHuman(ec.Size), tag, swatch, acc, ico, ec.ID == selectedID, func() {
-					selectedID = ec.ID
-					ui.setSelectedItem(&InspectorItem{
-						Kind:  "cloud",
-						Title: ec.Name,
-						Cloud: &ec,
-					})
+				tag, ico := classifyLocalIcon(ec.Name, ec.IsFolder)
+				cards = append(cards, ui.makeExplorerItemCard(explorerCardOpts{
+					Title:     ec.Name,
+					Meta:      formatBytesHuman(ec.Size),
+					Tag:       tag,
+					Icon:      ico,
+					Encrypted: isEncryptedFileExt(ec.Name, ec.IsFolder),
+					Selected:  ec.ID == selectedID,
+					OnTap: func() {
+						selectedID = ec.ID
+						ui.setSelectedItem(&InspectorItem{
+							Kind:  "cloud",
+							Title: ec.Name,
+							Cloud: &ec,
+						})
+					},
 				}))
 			}
 			gridHolder.Objects = cards
@@ -695,21 +1035,7 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 		}, ui.win)
 	})
 
-	listLbl, gridLbl := ui.tr("Danh sách", "List"), ui.tr("Lưới", "Grid")
-	viewToggle := widget.NewRadioGroup([]string{listLbl, gridLbl}, func(s string) {
-		if s == listLbl {
-			ui.viewMode = "list"
-		} else {
-			ui.viewMode = "grid"
-		}
-		renderCloud()
-	})
-	viewToggle.Horizontal = true
-	if ui.viewMode == "grid" {
-		viewToggle.SetSelected(gridLbl)
-	} else {
-		viewToggle.SetSelected(listLbl)
-	}
+	viewToggle, syncViewToggle := ui.makeViewModeToggle(renderCloud)
 
 	topBar := container.NewVBox(
 		container.NewBorder(
@@ -722,6 +1048,7 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 	)
 
 	ui.refreshFns = append(ui.refreshFns, func() {
+		syncViewToggle()
 		if ui.activeNav == provider {
 			loadFiles()
 		}

@@ -166,7 +166,7 @@ type vaultEnvelope struct {
 }
 
 type cachedPass struct {
-	pass      string
+	pass      []byte
 	expiresAt time.Time
 }
 
@@ -728,6 +728,14 @@ func (s *Store) Lock() {
 	s.lockLocked()
 }
 
+func (s *Store) clearPassCacheLocked() {
+	for k, item := range s.passCache {
+		zeroBytes(item.pass)
+		delete(s.passCache, k)
+	}
+	s.passCache = map[string]cachedPass{}
+}
+
 func (s *Store) lockLocked() {
 	zeroBytes(s.dek)
 	s.dek = nil
@@ -735,7 +743,7 @@ func (s *Store) lockLocked() {
 	s.hwSlot = nil
 	s.recSlot = nil
 	s.unlocked = false
-	s.passCache = map[string]cachedPass{}
+	s.clearPassCacheLocked()
 	s.data = VaultData{
 		Keyring:   []pgp.StoredKey{},
 		Monitored: []MonitoredItem{},
@@ -819,6 +827,20 @@ func (s *Store) UpsertKeys(incoming []pgp.StoredKey) error {
 		for _, k := range incoming {
 			if idx, ok := index[k.ID]; ok {
 				if d.Keyring[idx].Kind == "public" && k.Kind == "keypair" {
+					prev := d.Keyring[idx]
+					if k.Alias == "" {
+						k.Alias = prev.Alias
+					}
+					if len(k.Tags) == 0 {
+						k.Tags = append([]string(nil), prev.Tags...)
+					}
+					if k.OwnerTrust == "" {
+						k.OwnerTrust = prev.OwnerTrust
+					}
+					k.Favorite = k.Favorite || prev.Favorite
+					if k.Notes == "" {
+						k.Notes = prev.Notes
+					}
 					d.Keyring[idx] = k
 				}
 			} else {
@@ -858,8 +880,12 @@ func (s *Store) CachePassphrase(keyID, pass string) {
 	if !s.unlocked || s.data.Settings.PassphraseCacheMinutes <= 0 {
 		return
 	}
+	if prev, ok := s.passCache[keyID]; ok {
+		zeroBytes(prev.pass)
+	}
+	buf := []byte(pass)
 	s.passCache[keyID] = cachedPass{
-		pass:      pass,
+		pass:      buf,
 		expiresAt: time.Now().Add(time.Duration(s.data.Settings.PassphraseCacheMinutes) * time.Minute),
 	}
 }
@@ -867,30 +893,38 @@ func (s *Store) CachePassphrase(keyID, pass string) {
 func (s *Store) GetCachedPassphrase(keyID string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.unlocked {
+		return "", false
+	}
 	item, ok := s.passCache[keyID]
 	if !ok {
 		return "", false
 	}
 	if time.Now().After(item.expiresAt) {
+		zeroBytes(item.pass)
 		delete(s.passCache, keyID)
 		return "", false
 	}
-	return item.pass, true
+	return string(item.pass), true
 }
 
 func (s *Store) ClearPassphraseCache() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.passCache = map[string]cachedPass{}
+	s.clearPassCacheLocked()
 }
 
 func (s *Store) CachedPassphraseCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.unlocked {
+		return 0
+	}
 	now := time.Now()
 	count := 0
 	for k, v := range s.passCache {
 		if now.After(v.expiresAt) {
+			zeroBytes(v.pass)
 			delete(s.passCache, k)
 		} else {
 			count++

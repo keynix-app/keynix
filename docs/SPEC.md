@@ -70,7 +70,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | V-1 | On first run, the user sets a Master Password (≥ 16 characters, counted as Unicode characters) and an empty vault is created at `~/.keynix/vault.enc`. |
 | V-2 | The vault directory is created with mode `0700`, the vault file with `0600`. |
 | V-3 | Unlock with the Master Password; if a hardware slot exists, also require a FIDO2 touch (and PIN if set). |
-| V-4 | Lock zeroes the in-memory data-encryption key, clears the passphrase cache and drops decrypted data. |
+| V-4 | Lock zeroes the in-memory data-encryption key, clears and zeroes the passphrase cache, wipes decrypted vault data and UI view/inspector state, and returns to the unlock gate. |
 | V-5 | Change Master Password verifies the current password, then re-wraps the DEK; vault data is not re-encrypted. Not allowed while 2FA is on. |
 | V-6 | Every write goes to a temp file in the same directory, is fsynced, renamed over `vault.enc`, and the directory is fsynced. |
 | V-7 | Auto-lock: the vault locks after `AutoLockMinutes` without activity (default 10; `-1` = off). Activity = keyboard input, editing, or any vault read/write. Locking also clears clipboard content that Keynix copied. |
@@ -92,12 +92,14 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | ID | Requirement |
 |---|---|
 | K-1 | Generate key pairs: Ed25519/Curve25519 (default), RSA-2048, RSA-4096; optional expiry in days; optional passphrase protecting primary and subkeys. Preferred hash SHA-256, cipher AES-256. |
-| K-2 | Import armored or binary public/private keys from file, clipboard or `keys.openpgp.org`. Re-importing a key updates it (upsert by key ID). |
+| K-2 | Import armored or binary public/private keys from file, clipboard or `keys.openpgp.org`. Re-importing a key updates it (upsert by key ID) while preserving custom alias, tags, trust, favorite and notes. |
 | K-3 | Inspect: fingerprint, algorithm, creation/expiry, subkeys with usage flags, user IDs and certifications, armored export. |
 | K-4 | Certify (sign) another public key with a local private key. |
-| K-5 | Change a private key's passphrase. |
+| K-5 | Change a private key's passphrase (preserving alias, tags and ownertrust). |
 | K-6 | Export all public keys as a single armored block. |
 | K-7 | Match e-mail addresses in pasted text against the keyring to pre-select recipients and list unknown addresses. |
+| K-8 | Custom organization: assign a user-defined display name (`alias`) and classification `tags` to any key (displayed across Keyring, Inspector, selectors and search), filter by tag, and sort by default, display name, tag or trust. |
+| K-9 | Ownertrust (`ultimate`, `full`, `marginal`, `unknown`, `never`) is displayed as color-coded badges with explanatory descriptions in the Keyring table, Inspector and Key Details dialog. |
 
 ### 3.4 Crypto operations
 
@@ -108,8 +110,8 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | C-3 | Create and verify detached signatures (`.sig.asc`) and cleartext signatures. Verification reports signer, key ID and validity. |
 | C-4 | Detect PGP artifact type (message, signature, public key, private key) from content and file name. |
 | C-5 | Record the SHA-256 of ciphertext and plaintext for monitored items. |
-| C-6 | Output safety: the literal-data file name chosen by the sender, and names from HTTP headers or URLs, are reduced to a bare file name (no directories, `.`/`..`, control or reserved characters). Decrypted, encrypted, signature and fetched files are written with `O_EXCL`; an existing name gets a ` (n)` suffix. Plaintext is written with mode `0600`. |
-| C-7 | Decompression and plaintext are capped at 512 MB per message. |
+| C-6 | Output safety: the literal-data file name chosen by the sender, and names from HTTP headers or URLs, are reduced to a bare file name (no directories, `.`/`..`, control or reserved characters). Decrypted, encrypted, signature and fetched files are written with `O_EXCL`; an existing name gets a ` (n)` suffix. Plaintext and encrypted outputs are written with mode `0600`. Zip packing strips `../` and leading `/` segments to prevent Zip Slip. |
+| C-7 | Decompression, plaintext, and folder/batch encryption inputs are capped at 512 MB per operation; non-regular files (symlinks, FIFOs, devices) are skipped/rejected during file encryption and shredding (`Lstat`). |
 | C-8 | The literal-data file name embedded when encrypting is the base name only, so local directory paths never reach recipients. |
 | C-9 | CLI `--to` matches a key ID, fingerprint or e-mail exactly; unknown or ambiguous entries are errors. |
 
@@ -117,12 +119,12 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 
 | ID | Requirement |
 |---|---|
-| W-1 | Sidebar: **New Encrypt** CTA; My Files, Recents & Link, one entry per registered cloud backend; Synced Items, Notepad, Keyring. Toolbar: quick search (file, e-mail, key ID), import from clipboard, Inspector, Lock. |
-| W-2 | Explorer lists local or cloud files with a filter and an inspector panel for the selected item. Files dropped on the window are queued; dropped keys are auto-imported. |
+| W-1 | Sidebar: **New Encrypt** CTA; My Files, Recents & Link, one entry per registered cloud backend; Synced Items, Notepad, Keyring. Toolbar: quick search (file, alias, tag, e-mail, key ID), import from clipboard, Inspector, Lock. Switching sidebar tabs automatically closes mismatched Inspector context. |
+| W-2 | Explorer lists local or cloud files in List or Grid mode (icon toggle), with clickable path breadcrumbs, permanent per-item checkboxes + Select All (with partial state), double-click folder opening, padlock badges on encrypted files (`.pgp`/`.gpg`/`.asc`), category filter, same-folder default or custom output directory selection, and live in-folder encryption progress. Files dropped on the window are queued; dropped keys are auto-imported. |
 | W-3 | Decrypted files become *monitored items* held in the vault (content base64-encoded). Editing marks them dirty; **Encrypt Back to Source** shows the recipient list (and any recipients missing from the keyring) and asks for confirmation, then re-encrypts and writes atomically / uploads to the original location. |
 | W-4 | Notepad: write text, encrypt/sign to recipients, decrypt/verify pasted blocks, copy results. |
 | W-5 | Clipboard contents copied by Keynix are cleared after `ClipboardClearSeconds` (default 45). |
-| W-6 | Key passphrases may be cached in memory for `PassphraseCacheMinutes` (default 15). |
+| W-6 | Key passphrases may be cached in memory as zeroable byte slices for `PassphraseCacheMinutes` (default 15) and are wiped on expiry, manual clear, or lock. |
 | W-7 | History log of operations with status; can be cleared. |
 | W-8 | Theme: system, light, dark. Language: see §3.7. |
 
@@ -133,8 +135,8 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | L-1 | Connect Google Drive and Dropbox with OAuth 2.0 authorization-code + PKCE (S256), using a loopback redirect on an ephemeral `127.0.0.1` port that is closed after the exchange (RFC 8252). |
 | L-2 | Tokens (and refresh tokens) are stored only inside the encrypted vault, under `cloudAuth.accounts[<backend id>]`. |
 | L-3 | Backends implement `List`, `Download`, `Upload`, `Share`; new backends register through `cloud.RegisterBackend`. |
-| L-4 | `fetch-link` accepts Google Drive, Dropbox, GitHub and plain URLs, rewrites them to direct-download URLs, allows only `http`/`https`, and caps downloads at 50 MB. |
-| L-5 | Public-key lookup by e-mail, fingerprint or key ID, and upload, via `keys.openpgp.org` VKS API (responses capped at 2 MB). |
+| L-4 | `fetch-link` accepts Google Drive, Dropbox, GitHub and plain URLs, rewrites them to direct-download URLs, allows only `http`/`https`, blocks `localhost` (including trailing-dot / subdomains), `.local`/`.internal`, and private/CGNAT/loopback/multicast IPs across initial requests and up to 5 HTTP redirects (stripping `Authorization`/`Cookie` on redirects), and caps downloads at 50 MB. Browser launches (`OpenBrowserURL`) also enforce `http`/`https`. |
+| L-5 | Public-key lookup by e-mail, fingerprint or key ID, and upload, via `keys.openpgp.org` VKS API (responses capped at 2 MB for lookup, 1 MB for upload). |
 
 ### 3.6b Key discovery and updates
 
@@ -240,19 +242,20 @@ environment variables (visible in process listings and shell history).
 
 **Known limitations, tracked for future releases:**
 
-- There is no password strength meter beyond the 10-character minimum.
+- There is no password strength meter beyond the 16-character minimum.
 - The Google Drive OAuth scope is `drive` (full access), needed to browse existing files;
   a narrower `drive.file` mode is planned.
 - Auto-lock cannot see mouse movement; only keyboard input, editing and vault access count as activity.
 - Decrypted monitored items live inside the vault and in process memory; Go's GC cannot
-  guarantee every copy of a secret is wiped.
+  guarantee every copy of a secret is wiped (because Go strings/slices may be copied by the runtime).
 - No independent security audit has been performed.
 
 ## 8. Testing
 
 `make test` runs `go vet` and `go test -count=1 ./...` with the Wayland tag. Unit tests cover
-OpenPGP round-trips, vault setup/unlock/recovery, FIDO2 key combination and recovery-key format,
-cloud registry and link normalisation, UI theme/workspace construction, and the security fixes:
-path-traversal-safe output names, non-overwriting and atomic writes, the decompression cap,
+OpenPGP round-trips and zip-path sanitization, vault setup/unlock/recovery and passphrase-cache locking,
+FIDO2 key combination and recovery-key format, cloud registry, link normalisation, SSRF/redirect guards and symlink-safe shredding,
+UI theme/workspace/explorer/key-trust/alias-tag/tab-switch behaviour, and the security fixes:
+path-traversal-safe output names, non-overwriting and atomic writes, the decompression and input caps,
 re-authentication for 2FA and password changes, auto-lock timing, and error translation.
 Run `go test -short ./...` to skip the 512 MB decompression-bomb test.

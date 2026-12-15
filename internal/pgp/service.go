@@ -26,6 +26,8 @@ type StoredKey struct {
 	Fingerprint           string   `json:"fingerprint"`
 	Kind                  string   `json:"kind"` // "keypair" | "public"
 	PrimaryUserID         string   `json:"primaryUserId"`
+	Alias                 string   `json:"alias,omitempty"`
+	Tags                  []string `json:"tags,omitempty"`
 	Name                  string   `json:"name"`
 	Email                 string   `json:"email"`
 	UserIDs               []string `json:"userIds"`
@@ -332,6 +334,9 @@ func ChangePassphrase(sk StoredKey, oldPass, newPass string) (StoredKey, error) 
 	if err != nil {
 		return StoredKey{}, err
 	}
+	updated.Alias = sk.Alias
+	updated.Tags = append([]string(nil), sk.Tags...)
+	updated.OwnerTrust = sk.OwnerTrust
 	updated.Favorite = sk.Favorite
 	updated.ExportedPrivateBackup = sk.ExportedPrivateBackup
 	updated.Notes = sk.Notes
@@ -478,6 +483,20 @@ func EncryptBytes(
 	useArmor bool,
 	compress bool,
 ) ([]byte, error) {
+	return EncryptBytesWithProgress(data, filename, recipients, symmetricPassphrase, signingKey, signingPass, useArmor, compress, nil)
+}
+
+func EncryptBytesWithProgress(
+	data []byte,
+	filename string,
+	recipients []StoredKey,
+	symmetricPassphrase string,
+	signingKey *StoredKey,
+	signingPass string,
+	useArmor bool,
+	compress bool,
+	onProgress func(written, total int64),
+) ([]byte, error) {
 	if len(recipients) == 0 && symmetricPassphrase == "" {
 		return nil, errors.New("select at least one recipient or symmetric passphrase")
 	}
@@ -534,8 +553,25 @@ func EncryptBytes(
 	if err != nil {
 		return nil, err
 	}
-	if _, err := pt.Write(data); err != nil {
-		return nil, err
+	total := int64(len(data))
+	const chunkSize = 64 * 1024
+	var written int64
+	for offset := 0; offset < len(data); offset += chunkSize {
+		end := offset + chunkSize
+		if end > len(data) {
+			end = len(data)
+		}
+		n, wErr := pt.Write(data[offset:end])
+		written += int64(n)
+		if wErr != nil {
+			return nil, wErr
+		}
+		if onProgress != nil {
+			onProgress(written, total)
+		}
+	}
+	if len(data) == 0 && onProgress != nil {
+		onProgress(0, 0)
 	}
 	if err := pt.Close(); err != nil {
 		return nil, err
@@ -943,10 +979,36 @@ func PackZipFiles(entries []struct {
 	Path string
 	Data []byte
 }) ([]byte, error) {
+	return PackZipFilesWithProgress(entries, nil)
+}
+
+func sanitizeZipEntryPath(p string) string {
+	clean := strings.ReplaceAll(p, "\\", "/")
+	clean = strings.TrimLeft(clean, "/")
+	parts := strings.Split(clean, "/")
+	kept := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		kept = append(kept, fsutil.SanitizeFilename(seg, "item"))
+	}
+	return strings.Join(kept, "/")
+}
+
+func PackZipFilesWithProgress(entries []struct {
+	Path string
+	Data []byte
+}, onProgress func(done, total int, current string)) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for _, e := range entries {
-		w, err := zw.Create(e.Path)
+	total := len(entries)
+	for i, e := range entries {
+		safePath := sanitizeZipEntryPath(e.Path)
+		if safePath == "" {
+			continue
+		}
+		w, err := zw.Create(safePath)
 		if err != nil {
 			_ = zw.Close()
 			return nil, err
@@ -954,6 +1016,9 @@ func PackZipFiles(entries []struct {
 		if _, err := w.Write(e.Data); err != nil {
 			_ = zw.Close()
 			return nil, err
+		}
+		if onProgress != nil {
+			onProgress(i+1, total, safePath)
 		}
 	}
 	if err := zw.Close(); err != nil {

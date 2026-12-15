@@ -250,3 +250,24 @@ func TestInstanceLockIsExclusive(t *testing.T) {
 	}
 	l2.Release()
 }
+
+func TestPassphraseCacheClearedAndBlockedWhenLocked(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Setup("test-master-password-123"); err != nil {
+		t.Fatal(err)
+	}
+	store.CachePassphrase("KEY1", "secret-pass")
+	if got, ok := store.GetCachedPassphrase("KEY1"); !ok || got != "secret-pass" {
+		t.Fatalf("expected cached passphrase when unlocked")
+	}
+	store.Lock()
+	if _, ok := store.GetCachedPassphrase("KEY1"); ok {
+		t.Fatalf("expected cached passphrase unavailable when locked")
+	}
+	if store.CachedPassphraseCount() != 0 {
+		t.Fatalf("expected 0 cached passphrases when locked")
+	}
+}

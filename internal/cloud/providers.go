@@ -53,13 +53,18 @@ func pkceChallenge(verifier string) string {
 }
 
 func OpenBrowserURL(target string) {
+	u, err := url.Parse(strings.TrimSpace(target))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return
+	}
+	safeTarget := u.String()
 	switch runtime.GOOS {
 	case "darwin":
-		_ = exec.Command("open", target).Start()
+		_ = exec.Command("open", safeTarget).Start()
 	case "windows":
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", safeTarget).Start()
 	default:
-		_ = exec.Command("xdg-open", target).Start()
+		_ = exec.Command("xdg-open", safeTarget).Start()
 	}
 }
 

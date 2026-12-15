@@ -1,7 +1,9 @@
 package pgp
 
 import (
+	"archive/zip"
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -149,5 +151,75 @@ func TestDecryptRejectsDecompressionBomb(t *testing.T) {
 	}
 	if _, err := DecryptBytes(enc, nil, nil, "sym-pass-1"); err == nil {
 		t.Fatal("expected size-limit error for decompression bomb")
+	}
+}
+
+func TestEncryptAndPackZipWithProgress(t *testing.T) {
+	payload := make([]byte, 150*1024)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	var calls []int64
+	enc, err := EncryptBytesWithProgress(payload, "chunked.bin", nil, "sym-progress", nil, "", false, false, func(written, total int64) {
+		if total != int64(len(payload)) {
+			t.Fatalf("unexpected total %d", total)
+		}
+		calls = append(calls, written)
+	})
+	if err != nil {
+		t.Fatalf("EncryptBytesWithProgress failed: %v", err)
+	}
+	if len(calls) < 3 {
+		t.Fatalf("expected >= 3 chunked progress updates, got %d", len(calls))
+	}
+	if calls[len(calls)-1] != int64(len(payload)) {
+		t.Fatalf("expected final written=%d, got %d", len(payload), calls[len(calls)-1])
+	}
+	dec, err := DecryptBytes(enc, nil, nil, "sym-progress")
+	if err != nil || string(dec.Data) != string(payload) {
+		t.Fatalf("round-trip mismatch: err=%v len=%d", err, len(dec.Data))
+	}
+
+	entries := []struct {
+		Path string
+		Data []byte
+	}{
+		{Path: "a.txt", Data: []byte("alpha")},
+		{Path: "b.txt", Data: []byte("beta")},
+	}
+	var zipDone []int
+	zb, err := PackZipFilesWithProgress(entries, func(done, total int, _ string) {
+		if total != 2 {
+			t.Fatalf("unexpected zip total %d", total)
+		}
+		zipDone = append(zipDone, done)
+	})
+	if err != nil || len(zb) == 0 {
+		t.Fatalf("PackZipFilesWithProgress failed: err=%v len=%d", err, len(zb))
+	}
+	if len(zipDone) != 2 || zipDone[0] != 1 || zipDone[1] != 2 {
+		t.Fatalf("unexpected zip progress calls: %v", zipDone)
+	}
+}
+
+func TestPackZipFilesSanitizesZipSlipPaths(t *testing.T) {
+	zb, err := PackZipFiles([]struct {
+		Path string
+		Data []byte
+	}{
+		{Path: "../../etc/passwd", Data: []byte("x")},
+		{Path: "/abs/secret.txt", Data: []byte("y")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zb), int64(len(zb)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "/") || strings.Contains(f.Name, "..") {
+			t.Fatalf("unsafe zip entry path persisted: %q", f.Name)
+		}
 	}
 }

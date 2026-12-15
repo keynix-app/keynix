@@ -171,7 +171,7 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		// re-encrypting, so edits are never silently sent to someone unexpected.
 		var lines []string
 		for _, k := range recs {
-			lines = append(lines, fmt.Sprintf("• %s (%s)", k.PrimaryUserID, k.ID))
+			lines = append(lines, "• "+keyLabelWithID(k))
 		}
 		msg := fmt.Sprintf(ui.tr("Ghi đè %s và mã hóa cho:\n%s", "Overwrite %s, encrypted for:\n%s"), target.SourceName, strings.Join(lines, "\n"))
 		if len(missing) > 0 {

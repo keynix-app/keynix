@@ -60,7 +60,7 @@ func IsPrivateIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return true
 	}
 	if ip4 := ip.To4(); ip4 != nil {
@@ -83,8 +83,8 @@ func AssertSafeRemoteURL(rawURL string) (*url.URL, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, errors.New("only http and https protocols are allowed")
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return nil, errors.New("localhost URLs are blocked for security")
 	}
 	if ip := net.ParseIP(host); ip != nil {
@@ -185,6 +185,17 @@ func safeHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:   45 * time.Second,
 		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if _, err := AssertSafeRemoteURL(req.URL.String()); err != nil {
+				return err
+			}
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+			return nil
+		},
 	}
 }
 
@@ -349,7 +360,7 @@ func UploadKeyserver(ctx context.Context, keytext string) (map[string]any, error
 	}
 	defer resp.Body.Close()
 	var out map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 1*1024*1024)).Decode(&out)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if msg, ok := out["error"].(string); ok && msg != "" {
 			return nil, errors.New(msg)
@@ -438,11 +449,14 @@ func ShredLocalFile(filePath string) error {
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(resolved)
+	info, err := os.Lstat(resolved)
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("symbolic links cannot be shredded")
+	}
+	if !info.Mode().IsRegular() {
 		return errors.New("target is not a regular file")
 	}
 	f, err := os.OpenFile(resolved, os.O_RDWR, 0)

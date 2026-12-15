@@ -33,6 +33,7 @@ var viErrors = []struct{ en, vi string }{
 	{"invalid Keynix recovery key format (expected KNX-XXXX-...)", "Mã khôi phục sai định dạng (dạng KNX-XXXX-...)"},
 	// pgp
 	{"decrypted message exceeds the 512 MB limit", "Dữ liệu giải mã vượt giới hạn 512 MB"},
+	{"total input exceeds the 512 MB limit", "Tổng dữ liệu đầu vào vượt giới hạn 512 MB"},
 	{"passphrase required for private key", "Cần passphrase của private key"},
 	{"incorrect passphrase for private key", "Sai passphrase của private key"},
 	{"incorrect passphrase for subkey", "Sai passphrase của khóa con"},
@@ -62,7 +63,9 @@ var viErrors = []struct{ en, vi string }{
 	{"invalid URL format", "URL không hợp lệ"},
 	{"invalid URL", "URL không hợp lệ"},
 	{"for safety, local companion access is restricted to your home directory", "Để an toàn, chỉ được truy cập trong thư mục home"},
+	{"symbolic links cannot be shredded", "Không thể hủy liên kết tượng trưng (symlink)"},
 	{"target is not a regular file", "Đích không phải là file thường"},
+	{"too many redirects", "Quá nhiều chuyển hướng HTTP"},
 	{"too many files with the same name", "Quá nhiều file trùng tên"},
 }
 

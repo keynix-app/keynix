@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -42,7 +43,7 @@ func (ui *AppUI) selectKeyInspector(k pgp.StoredKey) {
 	kc := k
 	ui.setSelectedItem(&InspectorItem{
 		Kind:     "key",
-		Title:    kc.PrimaryUserID,
+		Title:    keyDisplayName(kc),
 		Subtitle: kc.ID,
 		Key:      &kc,
 	})
@@ -75,6 +76,8 @@ func (ui *AppUI) renderInspector() {
 		ui.makeHeading(ui.tr("Chi tiết & Tác vụ", "Inspector & Actions"), 14),
 		widget.NewButtonWithIcon("", theme.CancelIcon(), func() {
 			ui.selectedItem = nil
+			ui.inspectorOpen = false
+			ui.layoutThreePane()
 			ui.renderInspector()
 		}),
 	)
@@ -109,17 +112,22 @@ func (ui *AppUI) renderInspector() {
 func (ui *AppUI) buildLocalItemInspector(entry cloud.LocalEntry) fyne.CanvasObject {
 	badgeCol := ColorSwatchSky
 	tag := ui.tr("TỆP", "FILE")
+	encrypted := isEncryptedFileExt(entry.Name, entry.IsDirectory)
 	if entry.IsDirectory {
 		badgeCol = ColorSwatchAmber
 		tag = ui.tr("THƯ MỤC", "FOLDER")
-	} else if strings.HasSuffix(strings.ToLower(entry.Name), ".pgp") || strings.HasSuffix(strings.ToLower(entry.Name), ".gpg") || strings.HasSuffix(strings.ToLower(entry.Name), ".asc") {
+	} else if encrypted {
 		badgeCol = ColorSwatchLilac
 		tag = "PGP"
 	}
 
 	pill := ui.makePillBadge(tag, badgeCol, ColorLightText)
+	var badgeObj fyne.CanvasObject = pill
+	if encrypted {
+		badgeObj = container.NewHBox(widget.NewIcon(resLockIcon), pill)
+	}
 	metaCard := ui.makeCard(container.NewVBox(
-		container.NewHBox(pill, ui.makeHeading(truncateMiddle(entry.Name, 26), 14)),
+		container.NewHBox(badgeObj, ui.makeHeading(truncateMiddle(entry.Name, 26), 14)),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Kích thước", "Size"), formatBytesHuman(entry.Size)), 12),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Cập nhật", "Modified"), entry.ModifiedTime), 12),
 		ui.makeMutedText(truncateMiddle(entry.Path, 38), 11),
@@ -236,19 +244,45 @@ func (ui *AppUI) buildMonitoredItemInspector(m vault.MonitoredItem) fyne.CanvasO
 func (ui *AppUI) buildKeyItemInspector(k pgp.StoredKey) fyne.CanvasObject {
 	vi := ui.lang() == "vi"
 	val := keyValidityLabel(k, vi)
+	trustInfo := keyTrustDetails(effectiveOwnerTrust(k), vi)
 	kindTag := ui.tr("CÔNG KHAI", "PUBLIC")
 	kindBg := ColorSwatchSky
 	if k.Kind == "keypair" {
 		kindTag = ui.tr("CẶP KHÓA", "KEY PAIR")
 		kindBg = ColorSwatchLilac
 	}
-	card := ui.makeCard(container.NewVBox(
-		container.NewHBox(ui.makePillBadge(kindTag, kindBg, ColorLightText), ui.makePillBadge(val, ColorSwatchMint, ColorLightText)),
-		ui.makeHeading(truncateMiddle(k.Name, 28), 14),
-		ui.makeMutedText(k.Email, 12),
+	badges := []fyne.CanvasObject{
+		ui.makePillBadge(kindTag, kindBg, ColorLightText),
+		ui.makePillBadge(val, ColorSwatchMint, ColorLightText),
+		ui.makePillBadge(trustInfo.Label, trustInfo.Badge, ColorLightText),
+	}
+	var tagRow fyne.CanvasObject = container.NewHBox()
+	if len(k.Tags) > 0 {
+		var tagPills []fyne.CanvasObject
+		for _, t := range k.Tags {
+			tagPills = append(tagPills, ui.makePillBadge("#"+t, ColorSwatchAmber, ColorLightText))
+		}
+		tagRow = container.NewGridWrap(fyne.NewSize(96, 24), tagPills...)
+	}
+	summaryItems := []fyne.CanvasObject{
+		container.NewHBox(badges...),
+		ui.makeHeading(truncateMiddle(keyDisplayName(k), 28), 14),
+	}
+	if strings.TrimSpace(k.Alias) != "" && strings.TrimSpace(k.PrimaryUserID) != "" {
+		summaryItems = append(summaryItems, ui.makeMutedText("UID: "+k.PrimaryUserID, 11.5))
+	}
+	if k.Email != "" {
+		summaryItems = append(summaryItems, ui.makeMutedText(k.Email, 12))
+	}
+	summaryItems = append(summaryItems,
 		ui.makeMutedText("Key ID: "+k.ID, 11.5),
 		ui.makeMutedText(ui.tr("Thuật toán: ", "Algo: ")+k.Algorithm, 11.5),
-	), nil)
+		tagRow,
+	)
+	card := ui.makeCard(container.NewVBox(summaryItems...), nil)
+
+	identityCard := ui.buildKeyIdentityAndTagsEditor(k)
+	trustCard := ui.buildKeyTrustEditor(k)
 
 	inspectBtn := makePrimaryCTA(ui.tr("Mở Chi tiết & Subkeys", "Full Inspector & Subkeys"), theme.InfoIcon(), func() {
 		ui.showKeyInspectorDialog(k)
@@ -264,7 +298,7 @@ func (ui *AppUI) buildKeyItemInspector(k pgp.StoredKey) fyne.CanvasObject {
 		}
 		ui.notify(fmt.Sprintf(ui.tr("Đã tải %s lên keys.openpgp.org", "Uploaded %s to keys.openpgp.org"), k.ID))
 	})
-	return container.NewVBox(card, widget.NewSeparator(), inspectBtn, copyPubBtn, uploadBtn)
+	return container.NewVBox(card, identityCard, trustCard, widget.NewSeparator(), inspectBtn, copyPubBtn, uploadBtn)
 }
 
 func (ui *AppUI) buildBatchQueueInspector() fyne.CanvasObject {
@@ -303,7 +337,11 @@ func (ui *AppUI) buildBatchQueueInspector() fyne.CanvasObject {
 		ui.renderInspector()
 	})
 
-	encBtn := makePrimaryCTA(ui.tr("Mã hóa hàng đợi...", "Encrypt Queued..."), theme.DocumentSaveIcon(), func() {
+	encLabel := ui.tr("Chọn tệp để mã hóa...", "Pick File to Encrypt...")
+	if len(ui.batchQueue) > 0 {
+		encLabel = fmt.Sprintf(ui.tr("Mã hóa hàng đợi (%d)...", "Encrypt Queued (%d)..."), len(ui.batchQueue))
+	}
+	encBtn := makePrimaryCTA(encLabel, theme.DocumentSaveIcon(), func() {
 		if len(ui.batchQueue) == 0 {
 			ui.showEncryptPickerDialog()
 			return
@@ -316,13 +354,20 @@ func (ui *AppUI) buildBatchQueueInspector() fyne.CanvasObject {
 	})
 
 	decBtn := widget.NewButtonWithIcon(ui.tr("Giải mã hàng đợi", "Decrypt Queued"), theme.ConfirmIcon(), func() {
-		if len(ui.batchQueue) == 0 {
-			return
-		}
 		for _, p := range ui.batchQueue {
 			ui.decryptLocalFileToWorkspace(p)
 		}
 	})
+
+	if len(ui.batchQueue) == 0 {
+		return container.NewVBox(
+			headerCard,
+			container.NewHBox(pickFilesBtn, pickFolderBtn),
+			queueInfo,
+			widget.NewSeparator(),
+			encBtn,
+		)
+	}
 
 	return container.NewVBox(
 		headerCard,
@@ -371,7 +416,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 	var recOpts []string
 	signOpts := []string{ui.tr("Không ký số", "Do not sign")}
 	for _, k := range snap.Keyring {
-		lbl := fmt.Sprintf("%s (%s)", k.PrimaryUserID, k.ID)
+		lbl := keyLabelWithID(k)
 		keyIDByLbl[lbl] = k.ID
 		recOpts = append(recOpts, lbl)
 		if k.Kind == "keypair" {
@@ -402,8 +447,9 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 	compCheck := widget.NewCheck(ui.tr("Nén dữ liệu (Zlib)", "Compress (Zlib)"), nil)
 	compCheck.SetChecked(snap.Settings.DefaultCompress)
 
-	localOpt := ui.tr("Lưu tại máy (cùng thư mục)", "Save Locally (Same Folder)")
-	destOpts := []string{localOpt}
+	localSameOpt := ui.tr("Lưu tại máy (cùng thư mục)", "Save Locally (Same Folder)")
+	localCustomOpt := ui.tr("Lưu tại máy (chọn thư mục...)", "Save Locally (Choose Folder...)")
+	destOpts := []string{localSameOpt, localCustomOpt}
 	destBackendByLabel := map[string]cloud.StorageBackend{}
 	for _, b := range cloud.ListBackends() {
 		d := b.Descriptor()
@@ -411,7 +457,33 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 		destBackendByLabel[d.DisplayName] = b
 	}
 	destSelect := widget.NewSelect(destOpts, nil)
-	destSelect.SetSelected(localOpt)
+
+	defaultDir := filepath.Dir(paths[0])
+	customDirEntry := widget.NewEntry()
+	customDirEntry.SetText(defaultDir)
+	customDirEntry.SetPlaceHolder(ui.tr("Đường dẫn thư mục lưu...", "Output folder path..."))
+	browseDirBtn := widget.NewButtonWithIcon(ui.tr("Chọn...", "Browse..."), theme.FolderOpenIcon(), func() {
+		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
+			if err != nil || lu == nil {
+				return
+			}
+			customDirEntry.SetText(lu.Path())
+		}, ui.win)
+	})
+	customDirBox := container.NewVBox(
+		widget.NewLabel(ui.tr("Thư mục lưu kết quả", "Output Folder")),
+		container.NewBorder(nil, nil, nil, browseDirBtn, customDirEntry),
+	)
+	customDirBox.Hide()
+
+	destSelect.OnChanged = func(s string) {
+		if s == localCustomOpt {
+			customDirBox.Show()
+		} else {
+			customDirBox.Hide()
+		}
+	}
+	destSelect.SetSelected(localSameOpt)
 
 	body := container.NewVScroll(container.NewVBox(
 		widget.NewLabel(fmt.Sprintf("%s: %s (%d)", ui.tr("Đầu vào", "Targets"), filepath.Base(paths[0]), len(paths))),
@@ -422,6 +494,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 			widget.NewFormItem(ui.tr("Ký bằng khóa", "Sign as"), signerSelect),
 			widget.NewFormItem(ui.tr("Nơi lưu kết quả", "Destination"), destSelect),
 		),
+		customDirBox,
 		container.NewHBox(armorCheck, compCheck),
 	))
 
@@ -463,83 +536,40 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 			}
 		}
 
-		execute := func(signPass string) {
-			type job struct {
-				name string
-				data []byte
+		cloudBackend, isCloud := destBackendByLabel[destSelect.Selected]
+		var cloudAuth cloud.BackendAuth
+		outDir := defaultDir
+		if isCloud {
+			dDesc := cloudBackend.Descriptor()
+			cloudAuth = snap.CloudAuth.GetBackendAuth(dDesc.ID)
+			if cloudAuth.AccessToken == "" && cloudAuth.Endpoint == "" {
+				ui.showErr(fmt.Errorf(ui.tr("Chưa kết nối %s", "%s not connected"), dDesc.DisplayName))
+				return
 			}
-			var jobs []job
-			if isFolder || len(paths) > 1 {
-				var entries []struct {
-					Path string
-					Data []byte
-				}
-				for _, p := range paths {
-					_ = filepath.Walk(p, func(wp string, info os.FileInfo, wErr error) error {
-						if wErr != nil || info == nil || info.IsDir() {
-							return nil
-						}
-						b, rErr := os.ReadFile(wp)
-						if rErr == nil {
-							rel, _ := filepath.Rel(filepath.Dir(paths[0]), wp)
-							entries = append(entries, struct {
-								Path string
-								Data []byte
-							}{Path: rel, Data: b})
-						}
-						return nil
-					})
-				}
-				zipBytes, zErr := pgp.PackZipFiles(entries)
-				if zErr != nil {
-					ui.showErr(zErr)
-					return
-				}
-				jobs = append(jobs, job{name: filepath.Base(paths[0]) + ".zip", data: zipBytes})
-			} else {
-				b, rErr := os.ReadFile(paths[0])
-				if rErr != nil {
-					ui.showErr(rErr)
-					return
-				}
-				jobs = append(jobs, job{name: filepath.Base(paths[0]), data: b})
+		} else if destSelect.Selected == localCustomOpt {
+			outDir = strings.TrimSpace(customDirEntry.Text)
+			fi, statErr := os.Stat(outDir)
+			if statErr != nil || !fi.IsDir() {
+				ui.showErr(errors.New(ui.tr("Thư mục lưu không hợp lệ", "Invalid output folder")))
+				return
 			}
+		}
 
-			ext := ".pgp"
-			if armorCheck.Checked {
-				ext = ".asc"
-			}
-			for _, j := range jobs {
-				enc, encErr := pgp.EncryptBytes(j.data, j.name, recs, symPass, signer, signPass, armorCheck.Checked, compCheck.Checked)
-				if encErr != nil {
-					ui.showErr(encErr)
-					return
-				}
-				outName := j.name + ext
-				if backend, isCloud := destBackendByLabel[destSelect.Selected]; isCloud {
-					dDesc := backend.Descriptor()
-					auth := snap.CloudAuth.GetBackendAuth(dDesc.ID)
-					if auth.AccessToken == "" && auth.Endpoint == "" {
-						ui.showErr(fmt.Errorf(ui.tr("Chưa kết nối %s", "%s not connected"), dDesc.DisplayName))
-						return
-					}
-					if _, err := backend.Upload(context.Background(), auth, outName, enc, "", ""); err != nil {
-						ui.showErr(err)
-						return
-					}
-					ui.notify(fmt.Sprintf(ui.tr("Đã mã hóa & tải lên %s: %s", "Encrypted & uploaded to %s: %s"), dDesc.DisplayName, outName))
-				} else {
-					outPath, err := fsutil.WriteNewFile(filepath.Dir(paths[0]), outName, enc, 0o600)
-					if err != nil {
-						ui.showErr(err)
-						return
-					}
-					ui.notify(fmt.Sprintf(ui.tr("Đã mã hóa -> %s", "Encrypted -> %s"), outPath))
-				}
-				ui.store.AddHistory("encrypt", outName, "success", destSelect.Selected)
-			}
-			ui.batchQueue = nil
-			ui.refreshAll()
+		execute := func(signPass string) {
+			ui.runEncryptJob(encryptJobRequest{
+				paths:        append([]string(nil), paths...),
+				isFolder:     isFolder,
+				recs:         recs,
+				symPass:      symPass,
+				signer:       signer,
+				signPass:     signPass,
+				useArmor:     armorCheck.Checked,
+				compress:     compCheck.Checked,
+				destLabel:    destSelect.Selected,
+				outDir:       outDir,
+				cloudBackend: cloudBackend,
+				cloudAuth:    cloudAuth,
+			})
 		}
 
 		if signer != nil {
@@ -548,11 +578,301 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 			execute("")
 		}
 	})
-	d.Resize(fyne.NewSize(560, 500))
+	d.Resize(fyne.NewSize(560, 520))
 	d.Show()
 }
 
+type encryptJobRequest struct {
+	paths        []string
+	isFolder     bool
+	recs         []pgp.StoredKey
+	symPass      string
+	signer       *pgp.StoredKey
+	signPass     string
+	useArmor     bool
+	compress     bool
+	destLabel    string
+	outDir       string
+	cloudBackend cloud.StorageBackend
+	cloudAuth    cloud.BackendAuth
+	onDone       func(outPath string, err error)
+}
+
+func (ui *AppUI) runEncryptJob(req encryptJobRequest) {
+	if len(req.paths) == 0 {
+		return
+	}
+	vi := ui.lang() == "vi"
+	trLocal := func(v, e string) string {
+		if vi {
+			return v
+		}
+		return e
+	}
+
+	outDir := strings.TrimSpace(req.outDir)
+	if outDir == "" {
+		outDir = filepath.Dir(req.paths[0])
+	}
+
+	ui.progressGen++
+	myGen := ui.progressGen
+
+	lastEmit := time.Time{}
+	lastPct := -1
+	emitProgress := func(title, detail string, ratio float64, force bool) {
+		if ratio < 0 {
+			ratio = 0
+		}
+		if ratio > 1 {
+			ratio = 1
+		}
+		pct := int(ratio*100 + 0.5)
+		now := time.Now()
+		if !force && pct == lastPct && now.Sub(lastEmit) < 40*time.Millisecond {
+			return
+		}
+		lastEmit = now
+		lastPct = pct
+		fyne.Do(func() {
+			if ui.progressGen != myGen {
+				return
+			}
+			if ui.setLocalProgress != nil {
+				ui.setLocalProgress(true, title, detail, ratio)
+			}
+			if detail != "" {
+				ui.notify(fmt.Sprintf("%s — %s (%d%%)", title, detail, pct))
+			} else {
+				ui.notify(fmt.Sprintf("%s (%d%%)", title, pct))
+			}
+		})
+	}
+
+	go func() {
+		failJob := func(err error) {
+			fyne.Do(func() {
+				if ui.progressGen == myGen && ui.setLocalProgress != nil {
+					ui.setLocalProgress(false, "", "", 0)
+				}
+				if req.onDone != nil {
+					req.onDone("", err)
+				}
+				ui.showErr(err)
+			})
+		}
+
+		var data []byte
+		var targetName string
+		encStartRatio := 0.10
+
+		if req.isFolder || len(req.paths) > 1 {
+			emitProgress(trLocal("Đang quét thư mục...", "Scanning files..."), filepath.Base(req.paths[0]), 0.02, true)
+			type walkedFile struct {
+				abs string
+				rel string
+			}
+			var files []walkedFile
+			var totalBytes int64
+			baseDir := filepath.Dir(req.paths[0])
+			for _, p := range req.paths {
+				walkErr := filepath.Walk(p, func(wp string, info os.FileInfo, wErr error) error {
+					if wErr != nil || info == nil || info.IsDir() || !info.Mode().IsRegular() {
+						return nil
+					}
+					totalBytes += info.Size()
+					if totalBytes > pgp.MaxDecryptedSize {
+						return errors.New("total input exceeds the 512 MB limit")
+					}
+					rel, err := filepath.Rel(baseDir, wp)
+					if err != nil {
+						rel = filepath.Base(wp)
+					}
+					files = append(files, walkedFile{abs: wp, rel: rel})
+					return nil
+				})
+				if walkErr != nil {
+					failJob(walkErr)
+					return
+				}
+			}
+
+			var entries []struct {
+				Path string
+				Data []byte
+			}
+			totalFiles := len(files)
+			for i, wf := range files {
+				ratio := 0.05
+				if totalFiles > 0 {
+					ratio = 0.05 + 0.35*float64(i)/float64(totalFiles)
+				}
+				emitProgress(
+					trLocal("Đang đọc tệp...", "Reading files..."),
+					fmt.Sprintf("%d/%d: %s", i+1, totalFiles, filepath.Base(wf.abs)),
+					ratio,
+					i == 0,
+				)
+				b, rErr := os.ReadFile(wf.abs)
+				if rErr == nil {
+					entries = append(entries, struct {
+						Path string
+						Data []byte
+					}{Path: wf.rel, Data: b})
+				}
+			}
+
+			emitProgress(trLocal("Đang nén ZIP...", "Creating ZIP archive..."), "", 0.42, true)
+			zipBytes, zErr := pgp.PackZipFilesWithProgress(entries, func(done, total int, current string) {
+				r := 0.42
+				if total > 0 {
+					r = 0.42 + 0.13*float64(done)/float64(total)
+				}
+				emitProgress(
+					trLocal("Đang nén ZIP...", "Creating ZIP archive..."),
+					fmt.Sprintf("%d/%d: %s", done, total, filepath.Base(current)),
+					r,
+					done == total,
+				)
+			})
+			if zErr != nil {
+				failJob(zErr)
+				return
+			}
+			zipName := filepath.Base(req.paths[0]) + ".zip"
+			if len(req.paths) > 1 {
+				// Nhiều mục: đặt tên theo thư mục chứa chúng.
+				zipName = fmt.Sprintf("%s-%d-items.zip", filepath.Base(filepath.Dir(req.paths[0])), len(req.paths))
+			}
+			data = zipBytes
+			targetName = zipName
+			encStartRatio = 0.55
+		} else {
+			targetName = filepath.Base(req.paths[0])
+			emitProgress(trLocal("Đang đọc tệp...", "Reading file..."), targetName, 0.05, true)
+			info, stErr := os.Stat(req.paths[0])
+			if stErr != nil {
+				failJob(stErr)
+				return
+			}
+			if !info.Mode().IsRegular() {
+				failJob(errors.New("target is not a regular file"))
+				return
+			}
+			if info.Size() > pgp.MaxDecryptedSize {
+				failJob(errors.New("total input exceeds the 512 MB limit"))
+				return
+			}
+			b, rErr := os.ReadFile(req.paths[0])
+			if rErr != nil {
+				failJob(rErr)
+				return
+			}
+			data = b
+		}
+
+		ext := ".pgp"
+		if req.useArmor {
+			ext = ".asc"
+		}
+		outName := targetName + ext
+		encTitle := trLocal("Đang mã hóa OpenPGP...", "Encrypting OpenPGP...")
+		emitProgress(encTitle, outName, encStartRatio, true)
+
+		encSpan := 0.90 - encStartRatio
+		enc, encErr := pgp.EncryptBytesWithProgress(
+			data,
+			targetName,
+			req.recs,
+			req.symPass,
+			req.signer,
+			req.signPass,
+			req.useArmor,
+			req.compress,
+			func(written, total int64) {
+				frac := 1.0
+				if total > 0 {
+					frac = float64(written) / float64(total)
+				}
+				emitProgress(encTitle, outName, encStartRatio+encSpan*frac, written == total)
+			},
+		)
+		for i := range data {
+			data[i] = 0
+		}
+		data = nil
+		if encErr != nil {
+			failJob(encErr)
+			return
+		}
+
+		var finalOut string
+		var finalNotice string
+		if req.cloudBackend != nil {
+			dDesc := req.cloudBackend.Descriptor()
+			emitProgress(
+				fmt.Sprintf(trLocal("Đang tải lên %s...", "Uploading to %s..."), dDesc.DisplayName),
+				outName,
+				0.94,
+				true,
+			)
+			if _, err := req.cloudBackend.Upload(context.Background(), req.cloudAuth, outName, enc, "", ""); err != nil {
+				failJob(err)
+				return
+			}
+			finalOut = outName
+			finalNotice = fmt.Sprintf(trLocal("Đã mã hóa & tải lên %s: %s", "Encrypted & uploaded to %s: %s"), dDesc.DisplayName, outName)
+		} else {
+			emitProgress(trLocal("Đang lưu tệp...", "Saving file..."), outName, 0.95, true)
+			outPath, err := fsutil.WriteNewFile(outDir, outName, enc, 0o600)
+			if err != nil {
+				failJob(err)
+				return
+			}
+			finalOut = outPath
+			finalNotice = fmt.Sprintf(trLocal("Đã mã hóa -> %s", "Encrypted -> %s"), outPath)
+		}
+
+		ui.store.AddHistory("encrypt", outName, "success", req.destLabel)
+
+		fyne.Do(func() {
+			ui.batchQueue = nil
+			if ui.reloadLocal != nil {
+				ui.reloadLocal() // hiện ngay tệp .pgp/.asc vừa tạo
+			}
+			ui.refreshAll()
+			if ui.progressGen == myGen && ui.setLocalProgress != nil {
+				ui.setLocalProgress(true, trLocal("Hoàn tất mã hóa", "Encryption complete"), outName, 1.0)
+			}
+			ui.notify(finalNotice)
+			if req.onDone != nil {
+				req.onDone(finalOut, nil)
+			}
+		})
+
+		time.Sleep(2500 * time.Millisecond)
+		fyne.Do(func() {
+			if ui.progressGen == myGen && ui.setLocalProgress != nil {
+				ui.setLocalProgress(false, "", "", 0)
+			}
+		})
+	}()
+}
+
 func (ui *AppUI) decryptLocalFileToWorkspace(filePath string) {
+	info, stErr := os.Stat(filePath)
+	if stErr != nil {
+		ui.showErr(stErr)
+		return
+	}
+	if !info.Mode().IsRegular() {
+		ui.showErr(errors.New("target is not a regular file"))
+		return
+	}
+	if info.Size() > pgp.MaxDecryptedSize {
+		ui.showErr(pgp.ErrMessageTooLarge)
+		return
+	}
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		ui.showErr(err)
@@ -591,6 +911,9 @@ func (ui *AppUI) decryptLocalFileToWorkspace(filePath string) {
 		outName = filepath.Base(outPath)
 		id := ui.addMonitoredItem(filePath, outName, "local-file", "", "", "", "", raw, out)
 		ui.store.AddHistory("decrypt", filepath.Base(filePath), "success", outName)
+		if ui.reloadLocal != nil {
+			ui.reloadLocal()
+		}
 		ui.refreshAll()
 		ui.switchNav("monitored")
 		if ui.openMonitorEditor != nil {
@@ -610,7 +933,7 @@ func (ui *AppUI) signLocalFile(filePath string) {
 	byLbl := map[string]pgp.StoredKey{}
 	for _, k := range snap.Keyring {
 		if k.Kind == "keypair" {
-			lbl := fmt.Sprintf("%s (%s)", k.PrimaryUserID, k.ID)
+			lbl := keyLabelWithID(k)
 			opts = append(opts, lbl)
 			privs = append(privs, k)
 			byLbl[lbl] = k
