@@ -21,24 +21,51 @@
     :root { --bg: #0f1115; --surface: #171a20; --text: #e9ebef; --muted: #9aa1ad; --line: #272b33; --code: #0a0b0e; }
   }
   * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
+  html { scroll-behavior: smooth; scroll-padding-top: 76px; }
   body { margin: 0; background: var(--bg); color: var(--text);
     font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
   a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .skip-link { position: fixed; inset-block-start: -100px; inset-inline-start: 16px; z-index: 100;
+    background: var(--accent); color: var(--accent-ink); padding: 8px 14px; border-radius: 8px; font-weight: 600; }
+  .skip-link:focus-visible { inset-block-start: 12px; text-decoration: none; }
   .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
 
   header.nav { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent);
     backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
-  header.nav .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+  header.nav .header-inner { display: flex; align-items: center; gap: 16px; min-height: 60px; }
+  header.nav .header-inner > * { flex-shrink: 0; white-space: nowrap; }
+  header.nav.is-measuring * { transition: none !important; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); }
   .brand img { width: 28px; height: 28px; }
-  header.nav nav { margin-left: auto; display: flex; gap: 20px; font-size: 15px; align-items: center; }
-  header.nav nav a { color: var(--muted); }
-  header.nav nav a:hover { color: var(--text); text-decoration: none; }
+  header.nav nav { margin-inline-start: auto; display: flex; align-items: center; }
+  .menu-button { font: inherit; font-size: 14px; font-weight: 600; padding: 6px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer;
+    anchor-name: --menu-button; }
+  .site-menu { list-style: none; margin: 0; padding: 8px; }
+  .site-menu a { display: block; padding: 8px 12px; border-radius: 6px; color: var(--muted); }
+  .site-menu a:hover { color: var(--text); background: color-mix(in srgb, var(--line) 45%, transparent); text-decoration: none; }
+  .site-menu[popover] { position: fixed; inset: auto; inset-block-start: 4.25rem; inset-block-start: anchor(--menu-button bottom);
+    inset-inline-end: 1rem; inline-size: min(80dvw, 18rem); max-inline-size: calc(100dvw - 2rem);
+    block-size: fit-content; max-block-size: calc(100dvh - 5rem); margin-block-start: 0.5rem; overflow: auto;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: 0 16px 40px rgba(15,17,21,.18); }
+  @supports not selector(:popover-open) {
+    .site-menu[popover]:not(.\:popover-open) { display: none; }
+  }
+  header.nav.is-wide .menu-button { display: none; }
+  header.nav.is-wide .site-menu { position: static; display: flex; align-items: center; gap: 4px;
+    inline-size: auto; max-inline-size: none; block-size: auto; max-block-size: none; overflow: visible;
+    margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
+  header.nav.is-wide .site-menu::backdrop { display: none; }
+  header.nav.is-wide .site-menu a { padding: 6px 10px; font-size: 15px; }
+  .header-actions { display: flex; align-items: center; gap: 10px; }
+  .gh-back { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 13.5px; font-weight: 600; }
+  .gh-back:hover { border-color: var(--muted); text-decoration: none; }
   .lang { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-  .lang button { font: inherit; font-size: 13px; font-weight: 600; padding: 4px 10px; border: 0; cursor: pointer;
+  .lang button { font: inherit; font-size: 13px; font-weight: 600; padding: 5px 10px; border: 0; cursor: pointer;
     background: var(--surface); color: var(--muted); }
   .lang button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
 
@@ -107,35 +134,40 @@
   @media (max-width: 1000px) { .shots { grid-template-columns: repeat(2, 1fr); } }
   @media (max-width: 720px) {
     .shots { grid-template-columns: 1fr; }
-    header.nav nav a { display: none; }
     .hero { padding: 56px 0 40px; }
   }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main-heading" data-i18n="skip.main">Skip to main content</a>
 
-<header class="nav">
-  <div class="wrap">
-    <a class="brand" href="#"><img src="assets/icon.png" alt="">Keynix</a>
+<header class="nav" id="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="#"><img src="assets/icon.png" alt=""><span>Keynix</span></a>
     <nav aria-label="Sections" data-i18n-attr="aria-label:nav.aria">
-      <a href="#screens" data-i18n="nav.screens">Screenshots</a>
-      <a href="#features" data-i18n="nav.features">Features</a>
-      <a href="#security" data-i18n="nav.security">Security</a>
-      <a href="#install" data-i18n="nav.install">Install</a>
-      <a href="#cli">CLI</a>
-      <a href="https://github.com/keynix-app/keynix">GitHub</a>
-      <span class="lang" role="group" aria-label="Language">
+      <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu" aria-expanded="false" data-i18n="nav.menu">Menu</button>
+      <ul id="site-menu" class="site-menu" popover="auto">
+        <li><a href="#screens" data-i18n="nav.screens">Screenshots</a></li>
+        <li><a href="#features" data-i18n="nav.features">Features</a></li>
+        <li><a href="#security" data-i18n="nav.security">Security</a></li>
+        <li><a href="#install" data-i18n="nav.install">Install</a></li>
+        <li><a href="#cli">CLI</a></li>
+      </ul>
+    </nav>
+    <div class="header-actions">
+      <a class="gh-back" href="https://github.com/keynix-app/keynix" data-i18n="nav.github">&#8592; GitHub</a>
+      <span class="lang" role="group" aria-label="Language" data-i18n-attr="aria-label:lang.aria">
         <button type="button" data-lang="en" aria-pressed="true">EN</button>
         <button type="button" data-lang="vi" aria-pressed="false">VI</button>
       </span>
-    </nav>
+    </div>
   </div>
 </header>
 
-<main>
+<main id="main-content">
   <div class="hero wrap">
     <img src="assets/icon.png" alt="Keynix logo">
-    <h1 data-i18n-html="hero.title">Your OpenPGP keys and files,<br>in one encrypted vault.</h1>
+    <h1 id="main-heading" tabindex="-1" data-i18n-html="hero.title">Your OpenPGP keys and files,<br>in one encrypted vault.</h1>
     <p data-i18n="hero.lead">Keynix is a desktop app and CLI for encrypting, decrypting and signing files — locally, on Google Drive or Dropbox — with optional FIDO2 hardware 2FA.</p>
     <div class="btns">
       <a class="btn primary" href="https://github.com/keynix-app/keynix/releases" data-i18n="hero.download">Download</a>
@@ -279,9 +311,13 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
 <script>
   // ---------- i18n (English is the HTML default; Vietnamese is applied on demand) ----------
   const VI = {
+    "skip.main": "Bỏ qua tới nội dung chính",
     "doc.title": "Keynix — Trình quản lý khóa & mã hóa",
     "doc.desc": "Keynix: ứng dụng desktop quản lý OpenPGP với vault Argon2id + AES-256-GCM và 2FA phần cứng FIDO2. Tiếng Việt và tiếng Anh.",
     "nav.aria": "Mục lục",
+    "nav.menu": "Mục lục",
+    "nav.github": "← Về GitHub",
+    "lang.aria": "Ngôn ngữ",
     "nav.screens": "Ảnh chụp",
     "shots.title": "Ảnh chụp màn hình",
     "shot.hero": "Kho khóa Keynix: danh sách khóa, bộ lọc và bảng chi tiết",
@@ -312,7 +348,7 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
     "f8.t": "Hai ngôn ngữ", "f8.d": "Ứng dụng, CLI và tài liệu bằng tiếng Việt và tiếng Anh. Ngôn ngữ theo hệ thống và đổi được bất cứ lúc nào.",
     "sec.title": "Vault được bảo vệ thế nào",
     "sec.lead": "Một khóa dữ liệu ngẫu nhiên mã hóa vault. Khóa đó được bọc riêng cho từng cách mở khóa.",
-    "s1.t": "mật khẩu chính", "s1.d": "Argon2id, t=3, m=64 MiB, p=4 → khóa 256 bit",
+    "s1.t": "Mật khẩu chính", "s1.d": "Argon2id, t=3, m=64 MiB, p=4 → khóa 256 bit",
     "s2.t": "+ Chạm FIDO2", "s2.d": "hmac-secret từ Security Key, trộn bằng HKDF-SHA256",
     "s3.t": "Mở khóa dữ liệu", "s3.d": "Giải mã có xác thực AES-256-GCM",
     "s4.t": "Mở vault", "s4.d": "Khóa, token và tệp chỉ giải mã trong bộ nhớ; tự khóa lại khi không dùng",
@@ -355,12 +391,13 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
     });
     attrNodes.forEach(el => {
       const [attr, key] = el.dataset.i18nAttr.split(":");
-      el.setAttribute(attr, vi ? VI[key] : original.get(el));
+      el.setAttribute(attr, vi && VI[key] !== undefined ? VI[key] : original.get(el));
     });
     document.title = vi ? VI["doc.title"] : docTitle;
     document.querySelector('meta[name="description"]').content = vi ? VI["doc.desc"] : docDesc;
-    document.querySelectorAll("[data-lang]").forEach(b => b.setAttribute("aria-pressed", b.dataset.lang === lang));
+    document.querySelectorAll("[data-lang]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
     try { localStorage.setItem("keynix-lang", lang); } catch (e) {}
+    if (typeof updateNavLayout === "function") updateNavLayout(true);
   }
 
   function initialLang() {
@@ -375,6 +412,68 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
     const url = new URL(location.href); url.searchParams.set("lang", b.dataset.lang);
     history.replaceState(null, "", url);
   }));
+
+  // ---------- responsive navbar (inline when row fits, popover menu when narrow) ----------
+  const siteHeader = document.getElementById("site-header");
+  const headerInner = siteHeader.querySelector(".header-inner");
+  const menuBtn = siteHeader.querySelector(".menu-button");
+  const siteMenu = document.getElementById("site-menu");
+  const hasPopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  let lastCollapsedWidth = 0;
+
+  function updateNavLayout(force) {
+    const isWideNow = siteHeader.classList.contains("is-wide");
+    const width = headerInner.clientWidth;
+    if (!force && !isWideNow && width <= lastCollapsedWidth) return;
+
+    const wasOpen = hasPopover && siteMenu.matches(":popover-open");
+    siteHeader.classList.add("is-measuring", "is-wide");
+    if (hasPopover) siteMenu.removeAttribute("popover");
+    siteMenu.hidden = false;
+
+    const fits = headerInner.scrollWidth <= headerInner.clientWidth;
+    if (fits) {
+      siteHeader.classList.add("is-wide");
+      if (hasPopover) siteMenu.removeAttribute("popover");
+      siteMenu.hidden = false;
+      menuBtn.setAttribute("aria-expanded", "false");
+    } else {
+      lastCollapsedWidth = width;
+      siteHeader.classList.remove("is-wide");
+      if (hasPopover) {
+        siteMenu.setAttribute("popover", "auto");
+        siteMenu.hidden = false;
+        if (wasOpen) { try { siteMenu.showPopover(); } catch (e) {} }
+      } else {
+        siteMenu.hidden = true;
+      }
+    }
+    requestAnimationFrame(() => siteHeader.classList.remove("is-measuring"));
+  }
+
+  if (hasPopover) {
+    siteMenu.addEventListener("toggle", e => {
+      menuBtn.setAttribute("aria-expanded", String(e.newState === "open"));
+    });
+    siteMenu.querySelectorAll("a").forEach(a => a.addEventListener("click", () => {
+      if (!siteHeader.classList.contains("is-wide")) {
+        try { siteMenu.hidePopover(); } catch (e) {}
+      }
+    }));
+  } else {
+    menuBtn.addEventListener("click", () => {
+      const next = siteMenu.hidden;
+      siteMenu.hidden = !next;
+      menuBtn.setAttribute("aria-expanded", String(next));
+    });
+  }
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => updateNavLayout(false));
+    ro.observe(headerInner);
+    ro.observe(siteMenu);
+  }
+  updateNavLayout(true);
   applyLang(initialLang());
 
   // ---------- install tabs ----------
