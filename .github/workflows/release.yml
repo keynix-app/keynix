@@ -25,7 +25,7 @@ jobs:
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
-        with: { go-version: '1.26.x' }
+        with: { go-version: '1.26.x', check-latest: true }
       - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
       - name: Vet and test (with race detector)
         run: go vet -tags wayland ./... && go test -race -short -tags wayland ./...
@@ -48,7 +48,7 @@ jobs:
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
-        with: { go-version: '1.26.x' }
+        with: { go-version: '1.26.x', check-latest: true }
       - name: Version
         run: |
           v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF_TYPE" == tag ]] || v="0.0.0"
@@ -79,7 +79,7 @@ jobs:
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
-        with: { go-version: '1.26.x' }
+        with: { go-version: '1.26.x', check-latest: true }
       - name: Build Keynix.app, .dmg and .zip
         env:
           CGO_ENABLED: "1"
@@ -110,7 +110,7 @@ jobs:
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
-        with: { go-version: '1.26.x' }
+        with: { go-version: '1.26.x', check-latest: true }
       - name: Build .exe and .zip
         env: { CGO_ENABLED: "1" }
         run: |
@@ -141,7 +141,7 @@ jobs:
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
-        with: { go-version: '1.26.x' }
+        with: { go-version: '1.26.x', check-latest: true }
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
       - name: Generate CycloneDX SBOM
