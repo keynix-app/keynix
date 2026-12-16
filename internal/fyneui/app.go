@@ -66,6 +66,7 @@ type AppUI struct {
 	watchMu          sync.Mutex
 	watchDir         string
 	watchActive      bool
+	watchBaselineDir string
 	watchStop        chan struct{}
 
 	selectedItem *InspectorItem

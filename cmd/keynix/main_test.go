@@ -352,3 +352,135 @@ func TestCLIDispatchEndToEndAndPassWarning(t *testing.T) {
 		t.Fatalf("recovery-key disable failed: code=%d err=%q", code, errBuf.String())
 	}
 }
+
+func TestCLIV240ParityFeatures(t *testing.T) {
+	store, err := vault.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Setup("Strong!CLI#ParityPass2026"); err != nil {
+		t.Fatal(err)
+	}
+
+	alice, err := pgp.GenerateKeyPair("CLI Alice", "alice@parity.test", "alice-pass", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.OwnerTrust = "ultimate"
+	alice.Tags = []string{"Finance"}
+	bob, err := pgp.GenerateKeyPair("CLI Bob", "bob@parity.test", "bob-pass", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertKeys([]pgp.StoredKey{alice, bob}); err != nil {
+		t.Fatal(err)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	env := cliEnv{
+		store:  store,
+		stdout: &outBuf,
+		stderr: &errBuf,
+		readSecret: func(prompt string) (string, error) {
+			if strings.Contains(strings.ToLower(prompt), "passphrase") {
+				return "bob-pass", nil
+			}
+			return "Strong!CLI#ParityPass2026", nil
+		},
+	}
+
+	// 1. keys filter by #tag and export --dir
+	if code := runCLI([]string{"keys", "#finance"}, env); code != 0 || !strings.Contains(outBuf.String(), "VALID") || strings.Contains(outBuf.String(), "CLI Bob") {
+		t.Fatalf("keys #finance filter failed: code=%d out=%q err=%q", code, outBuf.String(), errBuf.String())
+	}
+	exportDir := t.TempDir()
+	outBuf.Reset()
+	if code := runCLI([]string{"export", "--key", alice.ID, "--dir", exportDir}, env); code != 0 {
+		t.Fatalf("export --dir failed: code=%d err=%q", code, errBuf.String())
+	}
+	exportedEntries, err := os.ReadDir(exportDir)
+	if err != nil || len(exportedEntries) != 1 || !strings.HasSuffix(exportedEntries[0].Name(), ".pub.asc") {
+		t.Fatalf("expected exported .pub.asc file, got err=%v entries=%v", err, exportedEntries)
+	}
+
+	// 2. encrypt --sign + decrypt --require-signed (passphrase via prompt for bob)
+	workDir := t.TempDir()
+	plain := filepath.Join(workDir, "contract.txt")
+	if err := os.WriteFile(plain, []byte("signed & encrypted contract"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encSigned := filepath.Join(workDir, "contract.txt.pgp")
+	if code := runCLI([]string{"encrypt", "--in", plain, "--out", encSigned, "--to", bob.ID, "--sign", alice.ID, "--sign-pass", "alice-pass"}, env); code != 0 {
+		t.Fatalf("encrypt --sign failed: code=%d err=%q", code, errBuf.String())
+	}
+	decSigned := filepath.Join(workDir, "contract.dec.txt")
+	outBuf.Reset()
+	if code := runCLI([]string{"decrypt", "--in", encSigned, "--out", decSigned, "--require-signed"}, env); code != 0 {
+		t.Fatalf("decrypt --require-signed failed: code=%d out=%q err=%q", code, outBuf.String(), errBuf.String())
+	}
+	if !strings.Contains(outBuf.String(), "CLI Alice") {
+		t.Fatalf("expected signer attribution in decrypt output, got %q", outBuf.String())
+	}
+
+	// Unsigned file must fail under --require-signed
+	encUnsigned := filepath.Join(workDir, "unsigned.txt.pgp")
+	if code := runCLI([]string{"encrypt", "--in", plain, "--out", encUnsigned, "--to", bob.ID}, env); code != 0 {
+		t.Fatalf("unsigned encrypt failed: code=%d err=%q", code, errBuf.String())
+	}
+	if code := runCLI([]string{"decrypt", "--in", encUnsigned, "--out", filepath.Join(workDir, "unsigned.dec.txt"), "--pass", "bob-pass", "--require-signed"}, env); code == 0 {
+		t.Fatalf("expected unsigned decrypt with --require-signed to fail")
+	}
+
+	// 3. stealth round-trip (encrypt --stealth + decrypt --stealth --require-signed)
+	stealthDir := filepath.Join(workDir, "stealth-box")
+	if code := runCLI([]string{"encrypt", "--in", plain, "--stealth", "--out-dir", stealthDir, "--to", bob.ID, "--sign", alice.ID, "--sign-pass", "alice-pass", "--title", "CLI Stealth"}, env); code != 0 {
+		t.Fatalf("encrypt --stealth failed: code=%d err=%q", code, errBuf.String())
+	}
+	extractDir := filepath.Join(workDir, "stealth-out")
+	if code := runCLI([]string{"decrypt", "--stealth", "--in", stealthDir, "--out-dir", extractDir, "--pass", "bob-pass", "--require-signed"}, env); code != 0 {
+		t.Fatalf("decrypt --stealth failed: code=%d err=%q", code, errBuf.String())
+	}
+	gotStealth, err := os.ReadFile(filepath.Join(extractDir, "contract.txt"))
+	if err != nil || string(gotStealth) != "signed & encrypted contract" {
+		t.Fatalf("unexpected stealth output: err=%v data=%q", err, string(gotStealth))
+	}
+
+	// 4. cleartext sign + auto-detect verify (valid + tampered exit 2)
+	clearSigned := filepath.Join(workDir, "note.signed.asc")
+	if code := runCLI([]string{"sign", "--in", plain, "--out", clearSigned, "--key", alice.ID, "--pass", "alice-pass", "--cleartext"}, env); code != 0 {
+		t.Fatalf("cleartext sign failed: code=%d err=%q", code, errBuf.String())
+	}
+	if code := runCLI([]string{"verify", "--in", clearSigned}, env); code != 0 {
+		t.Fatalf("cleartext verify failed: code=%d err=%q", code, errBuf.String())
+	}
+	rawClear, _ := os.ReadFile(clearSigned)
+	_ = os.WriteFile(clearSigned, []byte(strings.ReplaceAll(string(rawClear), "contract", "tampered")), 0o600)
+	if code := runCLI([]string{"verify", "--in", clearSigned}, env); code != 2 {
+		t.Fatalf("expected tampered cleartext verify exit 2, got %d", code)
+	}
+
+	// 5. shred path restriction, confirm cancel vs execute
+	shredTarget := filepath.Join(workDir, "temp-secret.txt")
+	if err := os.WriteFile(shredTarget, []byte("delete me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Outside $HOME must be refused
+	if code := runCLI([]string{"shred", "--in", shredTarget, "--yes"}, env); code == 0 {
+		t.Fatalf("expected shred outside $HOME to be rejected")
+	}
+	t.Setenv("HOME", workDir)
+	envCancel := env
+	envCancel.stdin = strings.NewReader("n\n")
+	if code := runCLI([]string{"shred", "--in", shredTarget}, envCancel); code == 0 {
+		t.Fatalf("expected shred cancel to return non-zero")
+	}
+	if _, err := os.Stat(shredTarget); err != nil {
+		t.Fatalf("expected file to remain after cancelling shred: %v", err)
+	}
+	if code := runCLI([]string{"shred", "--in", shredTarget, "--yes"}, env); code != 0 {
+		t.Fatalf("shred --yes failed: code=%d err=%q", code, errBuf.String())
+	}
+	if _, err := os.Stat(shredTarget); !os.IsNotExist(err) {
+		t.Fatalf("expected shredded file deleted, stat err=%v", err)
+	}
+}

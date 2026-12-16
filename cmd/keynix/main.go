@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/cloud"
@@ -23,6 +26,7 @@ type cliEnv struct {
 	store      *vault.Store
 	stdout     io.Writer
 	stderr     io.Writer
+	stdin      io.Reader
 	readSecret func(prompt string) (string, error)
 }
 
@@ -43,6 +47,7 @@ func defaultCLIEnv(store *vault.Store) cliEnv {
 		store:  store,
 		stdout: os.Stdout,
 		stderr: os.Stderr,
+		stdin:  os.Stdin,
 		readSecret: func(prompt string) (string, error) {
 			fmt.Print(prompt)
 			b, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -80,6 +85,9 @@ func runCLI(args []string, env cliEnv) int {
 	if env.stderr == nil {
 		env.stderr = os.Stderr
 	}
+	if env.stdin == nil {
+		env.stdin = os.Stdin
+	}
 	cmd := args[0]
 	rest := args[1:]
 
@@ -99,7 +107,7 @@ func runCLI(args []string, env cliEnv) int {
 		}
 	case "keys":
 		if err = ensureUnlockedWithEnv(env); err == nil {
-			err = runKeys(env)
+			err = runKeys(env, rest)
 		}
 	case "keygen":
 		if err = ensureUnlockedWithEnv(env); err == nil {
@@ -108,6 +116,10 @@ func runCLI(args []string, env cliEnv) int {
 	case "import":
 		if err = ensureUnlockedWithEnv(env); err == nil {
 			err = runImport(env, rest)
+		}
+	case "export":
+		if err = ensureUnlockedWithEnv(env); err == nil {
+			err = runExport(env, rest)
 		}
 	case "encrypt":
 		if err = ensureUnlockedWithEnv(env); err == nil {
@@ -124,6 +136,10 @@ func runCLI(args []string, env cliEnv) int {
 	case "verify":
 		if err = ensureUnlockedWithEnv(env); err == nil {
 			err = runVerify(env, rest)
+		}
+	case "shred":
+		if err = ensureUnlockedWithEnv(env); err == nil {
+			err = runShred(env, rest)
 		}
 	case "fetch-link":
 		err = runFetchLink(env, rest)
@@ -193,21 +209,29 @@ func ensureUnlockedWithEnv(env cliEnv) error {
 		return env.store.Setup(pass)
 	}
 	if hwReq, label, _ := env.store.RequiresHardwareKey(); hwReq {
-		pin := os.Getenv("KEYNIX_FIDO2_PIN")
-		if pin == "" {
-			if env.readSecret == nil {
-				return errors.New("FIDO2 PIN prompt unavailable")
-			}
-			var err error
-			pin, err = env.readSecret(fmt.Sprintf(tr("PIN FIDO2 cho %s (Enter nếu không có): ", "FIDO2 PIN for %s (press Enter if none): "), label))
-			if err != nil {
-				return err
-			}
+		pin, err := promptFIDO2PINCLI(env, label)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintln(env.stdout, tr("Hãy chạm vào Security Key FIDO2...", "Touch your FIDO2 security key now..."))
 		return env.store.UnlockWithHardware(pass, pin, "")
 	}
 	return env.store.Unlock(pass)
+}
+
+func promptFIDO2PINCLI(env cliEnv, label string) (string, error) {
+	pin := os.Getenv("KEYNIX_FIDO2_PIN")
+	if pin == "" {
+		if env.readSecret == nil {
+			return "", errors.New("FIDO2 PIN prompt unavailable")
+		}
+		var err error
+		pin, err = env.readSecret(fmt.Sprintf(tr("PIN FIDO2 cho %s (Enter nếu không có): ", "FIDO2 PIN for %s (press Enter if none): "), label))
+		if err != nil {
+			return "", err
+		}
+	}
+	fmt.Fprintln(env.stdout, tr("Hãy chạm vào Security Key FIDO2...", "Touch your FIDO2 security key now..."))
+	return pin, nil
 }
 
 func recoverVaultCLI(store *vault.Store, code, newPass string) error {
@@ -271,10 +295,14 @@ func runRecoveryKeyCLI(env cliEnv, args []string) error {
 		fmt.Fprintln(env.stdout, tr("Đã hủy Mã khôi phục vault.", "Vault Recovery Key disabled."))
 		return nil
 	}
-	hwOn, _, _ := env.store.RequiresHardwareKey()
+	hwOn, hwLabel, _ := env.store.RequiresHardwareKey()
 	var code string
 	if hwOn {
-		code, err = env.store.GenerateRecoveryKeyWithHardware(pw, os.Getenv("KEYNIX_FIDO2_PIN"), "")
+		pin, pErr := promptFIDO2PINCLI(env, hwLabel)
+		if pErr != nil {
+			return pErr
+		}
+		code, err = env.store.GenerateRecoveryKeyWithHardware(pw, pin, "")
 	} else {
 		code, err = env.store.GenerateRecoveryKey(pw)
 	}
@@ -293,19 +321,21 @@ func printUsage(w io.Writer) {
 		fmt.Fprint(w, `Keynix — Trình quản lý khóa & mã hóa (Desktop + CLI)
 
 Cách dùng:
-  keynix [gui]                           Mở ứng dụng desktop
-  keynix keys                            Liệt kê khóa trong vault
-  keynix keygen --name N --email E       Tạo cặp khóa OpenPGP mới
-  keynix import <file.asc>               Nhập khóa public/private
-  keynix encrypt --in F --to email/id    Mã hóa file (hoặc --symmetric --pass P)
-  keynix decrypt --in F [--pass P]       Giải mã file
-  keynix sign --in F --key ID [--pass P] Tạo chữ ký tách rời (.sig.asc)
-  keynix verify --in F --sig S           Xác minh chữ ký tách rời
-  keynix fetch-link --url URL [--out F]  Tải file từ Google Drive / Dropbox / URL
-  keynix recover --code C                Khôi phục vault khi mất Security Key FIDO2 hoặc quên mật khẩu
-  keynix recovery-key [--disable]        Tạo/xoay hoặc hủy Mã khôi phục phòng quên mật khẩu
-  keynix version                         Hiện phiên bản
-  keynix check-update                    Kiểm tra bản mới trên GitHub
+  keynix [gui]                                Mở ứng dụng desktop
+  keynix keys [bộ-lọc]                        Liệt kê khóa kèm trạng thái, trust & #tag
+  keynix keygen --name N --email E            Tạo cặp khóa OpenPGP mới
+  keynix import <file.asc>                    Nhập khóa public/private
+  keynix export --key ID [--dir D | --out F]  Xuất Public Key (.pub.asc)
+  keynix encrypt --in F --to email/id         Mã hóa file/thư mục (hỗ trợ --sign ID, --stealth --out-dir D)
+  keynix decrypt --in F [--require-signed]    Giải mã file (hoặc --stealth --out-dir D)
+  keynix sign --in F [--key ID] [--cleartext] Ký tách rời (.sig.asc) hoặc ký văn bản cleartext
+  keynix verify --in F [--sig S | --cleartext] Xác minh chữ ký tách rời hoặc văn bản cleartext
+  keynix shred --in F [--yes]                 Ghi đè 2-pass & xóa vĩnh viễn tệp cục bộ
+  keynix fetch-link --url URL [--out F]       Tải tệp từ Google Drive / OneDrive / Dropbox / URL
+  keynix recover --code C                     Khôi phục vault khi mất FIDO2 hoặc quên mật khẩu
+  keynix recovery-key [--disable]             Tạo/xoay hoặc hủy Mã khôi phục phòng quên mật khẩu
+  keynix version                              Hiện phiên bản
+  keynix check-update                         Kiểm tra bản mới trên GitHub
 
 Biến môi trường:
   KEYNIX_VAULT_PASS   Mật khẩu chính cho script (tiến trình khác có thể đọc được — cẩn thận)
@@ -317,19 +347,21 @@ Biến môi trường:
 	fmt.Fprint(w, `Keynix — Secure Key & Encryption Manager (Desktop + CLI)
 
 Usage:
-  keynix [gui]                           Launch the desktop app
-  keynix keys                            List keys in the vault
-  keynix keygen --name N --email E       Generate a new OpenPGP key pair
-  keynix import <file.asc>               Import public/private key file
-  keynix encrypt --in F --to email/id    Encrypt file (or --symmetric --pass P)
-  keynix decrypt --in F [--pass P]       Decrypt file
-  keynix sign --in F --key ID [--pass P] Create detached signature (.sig.asc)
-  keynix verify --in F --sig S           Verify detached signature
-  keynix fetch-link --url URL [--out F]  Fetch file from Google Drive / Dropbox / URL
-  keynix recover --code C                Recover vault if FIDO2 key is lost or password is forgotten
-  keynix recovery-key [--disable]        Create/rotate or disable one-time Vault Recovery Key
-  keynix version                         Show version
-  keynix check-update                    Check GitHub for a newer release
+  keynix [gui]                                Launch the desktop app
+  keynix keys [query]                         List keys with validity, trust & #tags
+  keynix keygen --name N --email E            Generate a new OpenPGP key pair
+  keynix import <file.asc>                    Import public/private key file
+  keynix export --key ID [--dir D | --out F]  Export Public Key (.pub.asc)
+  keynix encrypt --in F --to email/id         Encrypt file/folder (supports --sign ID, --stealth --out-dir D)
+  keynix decrypt --in F [--require-signed]    Decrypt file (or --stealth --out-dir D)
+  keynix sign --in F [--key ID] [--cleartext] Create detached (.sig.asc) or cleartext signature
+  keynix verify --in F [--sig S | --cleartext] Verify detached or cleartext signature
+  keynix shred --in F [--yes]                 Secure 2-pass overwrite & permanently delete local file
+  keynix fetch-link --url URL [--out F]       Fetch file from Google Drive / OneDrive / Dropbox / URL
+  keynix recover --code C                     Recover vault if FIDO2 key is lost or password is forgotten
+  keynix recovery-key [--disable]             Create/rotate or disable one-time Vault Recovery Key
+  keynix version                              Show version
+  keynix check-update                         Check GitHub for a newer release
 
 Environment:
   KEYNIX_VAULT_PASS   Master password for scripting (visible to other processes — use with care)
@@ -346,7 +378,45 @@ func listKeysCLI(store *vault.Store) ([]pgp.StoredKey, error) {
 	return snap.Keyring, nil
 }
 
-func runKeys(env cliEnv) error {
+func keyStatusLabelCLI(k pgp.StoredKey) string {
+	if k.Revoked {
+		return "REVOKED"
+	}
+	if k.ExpiresAt != nil {
+		if t, err := time.Parse(time.RFC3339, *k.ExpiresAt); err == nil && time.Now().After(t) {
+			return "EXPIRED"
+		}
+	}
+	return "VALID"
+}
+
+func matchesKeyQueryCLI(k pgp.StoredKey, q string) bool {
+	if q == "" {
+		return true
+	}
+	if strings.HasPrefix(q, "#") {
+		tq := strings.TrimPrefix(q, "#")
+		for _, tag := range k.Tags {
+			if strings.Contains(strings.ToLower(tag), tq) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range []string{k.ID, k.Fingerprint, k.Name, k.Alias, k.Email, k.PrimaryUserID} {
+		if strings.Contains(strings.ToLower(s), q) {
+			return true
+		}
+	}
+	for _, tag := range k.Tags {
+		if strings.Contains(strings.ToLower(tag), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func runKeys(env cliEnv, args []string) error {
 	keys, err := listKeysCLI(env.store)
 	if err != nil {
 		return err
@@ -355,9 +425,76 @@ func runKeys(env cliEnv) error {
 		fmt.Fprintln(env.stdout, tr("Kho khóa trống. Dùng 'keynix keygen' hoặc 'keynix import'.", "Keyring is empty. Use 'keynix keygen' or 'keynix import'."))
 		return nil
 	}
-	for _, k := range keys {
-		fmt.Fprintf(env.stdout, "%-16s  %-8s  %-22s  %s\n", k.ID, k.Kind, k.Algorithm, k.PrimaryUserID)
+	query := ""
+	if len(args) > 0 {
+		query = strings.ToLower(strings.TrimSpace(strings.Join(args, " ")))
 	}
+	shown := 0
+	for _, k := range keys {
+		if !matchesKeyQueryCLI(k, query) {
+			continue
+		}
+		trust := k.OwnerTrust
+		if trust == "" {
+			trust = "-"
+		}
+		extra := ""
+		if len(k.Tags) > 0 {
+			extra = "  #" + strings.Join(k.Tags, " #")
+		}
+		fmt.Fprintf(env.stdout, "%-16s  %-8s  %-7s  %-8s  %-22s  %s%s\n",
+			k.ID, k.Kind, keyStatusLabelCLI(k), trust, k.Algorithm, k.PrimaryUserID, extra)
+		shown++
+	}
+	if shown == 0 {
+		fmt.Fprintln(env.stdout, tr("Không có khóa khớp bộ lọc.", "No keys match the filter."))
+	}
+	return nil
+}
+
+func runExport(env cliEnv, args []string) error {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+	keyQuery := fs.String("key", "", tr("Key ID, fingerprint hoặc email cần xuất", "Key ID, fingerprint, or email to export"))
+	outPath := fs.String("out", "", tr("Đường dẫn file .pub.asc đầu ra", "Output .pub.asc file path"))
+	outDir := fs.String("dir", "", tr("Thư mục lưu file .pub.asc (mặc định tên theo khóa)", "Directory to save .pub.asc (auto-named)"))
+	force := fs.Bool("force", false, tr("Ghi đè nếu --out đã tồn tại", "Overwrite --out if it exists"))
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*keyQuery) == "" {
+		return errors.New(tr("thiếu --key", "--key is required"))
+	}
+	snap, err := env.store.Snapshot()
+	if err != nil {
+		return err
+	}
+	matches, err := resolveRecipients(snap.Keyring, *keyQuery)
+	if err != nil {
+		return err
+	}
+	if len(matches) != 1 {
+		return errors.New(tr("hãy chỉ định đúng 1 khóa cho --key", "specify exactly one key for --key"))
+	}
+	k := matches[0]
+	var dest string
+	if strings.TrimSpace(*outPath) != "" {
+		if strings.TrimSpace(k.PublicKeyArmored) == "" {
+			return errors.New(tr("khóa này không có phần Public Key", "selected key has no public key block"))
+		}
+		dest, err = writeCLIOutputFile(*outPath, ".", k.ID+".pub.asc", []byte(k.PublicKeyArmored), 0o644, *force)
+	} else {
+		dir := strings.TrimSpace(*outDir)
+		if dir == "" {
+			dir = "."
+		}
+		dest, err = app.ExportPublicKeyToDir(k, dir)
+	}
+	if err != nil {
+		return err
+	}
+	env.store.AddHistory("export-public", k.ID, "success", filepath.Base(dest))
+	fmt.Fprintf(env.stdout, tr("Đã xuất Public Key -> %s\n", "Exported Public Key -> %s\n"), dest)
 	return nil
 }
 
@@ -442,31 +579,100 @@ func resolveRecipients(keyring []pgp.StoredKey, to string) ([]pgp.StoredKey, err
 	return out, nil
 }
 
+func findSignerKeyCLI(keyring []pgp.StoredKey, query string) (*pgp.StoredKey, error) {
+	q := strings.TrimSpace(strings.TrimPrefix(query, "0x"))
+	var match *pgp.StoredKey
+	for i := range keyring {
+		k := &keyring[i]
+		if k.Kind != "keypair" {
+			continue
+		}
+		if q == "" {
+			match = k
+			break
+		}
+		if strings.EqualFold(k.ID, q) || strings.EqualFold(k.Fingerprint, q) || strings.EqualFold(k.Email, q) {
+			if match != nil {
+				return nil, fmt.Errorf(tr("%q khớp nhiều private key — hãy dùng Key ID", "%q matches several private keys — use the Key ID"), query)
+			}
+			match = k
+		}
+	}
+	if match == nil {
+		return nil, errors.New(tr("không tìm thấy private key phù hợp", "no matching private key found"))
+	}
+	return match, nil
+}
+
+func resolveKeyPassCLI(env cliEnv, k pgp.StoredKey, explicitPass, prompt string) (string, error) {
+	if explicitPass != "" {
+		return explicitPass, nil
+	}
+	if cached, ok := env.store.GetCachedPassphrase(k.ID); ok && cached != "" {
+		return cached, nil
+	}
+	if !pgp.IsPassphraseProtected(k) || env.readSecret == nil {
+		return "", nil
+	}
+	return env.readSecret(prompt)
+}
+
+func buildPassMapCLI(store *vault.Store, keyring []pgp.StoredKey, overridePass string) map[string]string {
+	passMap := map[string]string{}
+	for _, k := range keyring {
+		if k.Kind == "keypair" {
+			if overridePass != "" {
+				passMap[k.ID] = overridePass
+			} else if cached, ok := store.GetCachedPassphrase(k.ID); ok && cached != "" {
+				passMap[k.ID] = cached
+			} else {
+				passMap[k.ID] = ""
+			}
+		}
+	}
+	return passMap
+}
+
+func isPassphraseRetryableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "passphrase") || strings.Contains(msg, "private key decrypt")
+}
+
 func encryptFileCLI(store *vault.Store, inPath, outPath, to, symPass string, sym, armorOut, force bool) (string, int, error) {
-	if inPath == "" {
+	return encryptAdvancedCLI(store, app.EncryptFilesRequest{
+		Paths:               []string{inPath},
+		OutPath:             outPath,
+		ForceOverwrite:      force,
+		SymmetricPassphrase: symPass,
+		UseArmor:            armorOut,
+		Compress:            true,
+	}, to, sym)
+}
+
+func encryptAdvancedCLI(store *vault.Store, req app.EncryptFilesRequest, to string, sym bool) (string, int, error) {
+	if len(req.Paths) == 0 || req.Paths[0] == "" {
 		return "", 0, errors.New(tr("thiếu --in", "--in is required"))
 	}
 	snap, err := store.Snapshot()
 	if err != nil {
 		return "", 0, err
 	}
-	var recs []pgp.StoredKey
-	if !sym {
-		recs, err = resolveRecipients(snap.Keyring, to)
-		if err != nil {
-			return "", 0, err
-		}
-		symPass = ""
+	if info, stErr := os.Stat(req.Paths[0]); stErr == nil && info.IsDir() {
+		req.IsFolder = true
 	}
-	res, err := app.NewService(store, nil).EncryptFiles(context.Background(), app.EncryptFilesRequest{
-		Paths:               []string{inPath},
-		OutPath:             outPath,
-		ForceOverwrite:      force,
-		Recipients:          recs,
-		SymmetricPassphrase: symPass,
-		UseArmor:            armorOut,
-		Compress:            true,
-	})
+	if !sym {
+		recs, rErr := resolveRecipients(snap.Keyring, to)
+		if rErr != nil {
+			return "", 0, rErr
+		}
+		req.Recipients = recs
+		req.SymmetricPassphrase = ""
+	}
+	req.RecordHistory = true
+	res, err := app.NewService(store, nil).EncryptFiles(context.Background(), req)
 	if err != nil {
 		return "", 0, err
 	}
@@ -476,15 +682,23 @@ func encryptFileCLI(store *vault.Store, inPath, outPath, to, symPass string, sym
 func runEncrypt(env cliEnv, args []string) error {
 	fs := flag.NewFlagSet("encrypt", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
-	inPath := fs.String("in", "", tr("File đầu vào", "Input file"))
+	inPath := fs.String("in", "", tr("File hoặc thư mục đầu vào", "Input file or folder"))
 	outPath := fs.String("out", "", tr("File đầu ra", "Output file"))
+	outDir := fs.String("out-dir", "", tr("Thư mục đầu ra (dùng cho --stealth hoặc khi không đặt --out)", "Output folder (for --stealth or auto-named output)"))
 	to := fs.String("to", "", tr("Key ID, fingerprint hoặc email người nhận, cách nhau bởi dấu phẩy", "Comma-separated recipient Key IDs, fingerprints or emails"))
 	sym := fs.Bool("symmetric", false, tr("Mã hóa đối xứng bằng passphrase", "Use symmetric passphrase"))
 	pass := fs.String("pass", "", tr("Passphrase đối xứng", "Symmetric passphrase"))
+	signKey := fs.String("sign", "", tr("Key ID hoặc email để ký kèm", "Signing Key ID or email"))
+	signPass := fs.String("sign-pass", "", tr("Passphrase của khóa ký", "Signing key passphrase"))
+	stealth := fs.Bool("stealth", false, tr("Đóng gói Stealth (<uuid>.knx + _keynix_index.pgp)", "Stealth Share packaging (<uuid>.knx + _keynix_index.pgp)"))
+	title := fs.String("title", "", tr("Tiêu đề gói Stealth (tùy chọn)", "Optional Stealth share title"))
 	armorOut := fs.Bool("armor", false, tr("Xuất ASCII Armor", "ASCII Armor output"))
 	force := fs.Bool("force", false, tr("Ghi đè nếu --out đã tồn tại", "Overwrite --out if it exists"))
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(*inPath) == "" {
+		return errors.New(tr("thiếu --in", "--in is required"))
 	}
 
 	symPass := *pass
@@ -498,7 +712,74 @@ func runEncrypt(env cliEnv, args []string) error {
 			return err
 		}
 	}
-	dest, n, err := encryptFileCLI(env.store, *inPath, *outPath, *to, symPass, *sym, *armorOut, *force)
+	if *signPass != "" {
+		warnPassFlag(env, "--sign-pass")
+	}
+
+	snap, err := env.store.Snapshot()
+	if err != nil {
+		return err
+	}
+	var signer *pgp.StoredKey
+	var signerPass string
+	if strings.TrimSpace(*signKey) != "" {
+		signer, err = findSignerKeyCLI(snap.Keyring, *signKey)
+		if err != nil {
+			return err
+		}
+		signerPass, err = resolveKeyPassCLI(env, *signer, *signPass, fmt.Sprintf(tr("Passphrase cho khóa ký %s: ", "Passphrase for signing key %s: "), signer.ID))
+		if err != nil {
+			return err
+		}
+	}
+
+	if *stealth {
+		var recs []pgp.StoredKey
+		if !*sym {
+			recs, err = resolveRecipients(snap.Keyring, *to)
+			if err != nil {
+				return err
+			}
+			symPass = ""
+		}
+		targetDir := strings.TrimSpace(*outDir)
+		if targetDir == "" {
+			targetDir = strings.TrimSpace(*outPath)
+		}
+		if targetDir == "" {
+			targetDir = filepath.Dir(*inPath)
+		}
+		res, sErr := app.NewService(env.store, nil).CreateStealthShare(context.Background(), app.StealthShareRequest{
+			Paths:               []string{*inPath},
+			Title:               *title,
+			OutDir:              targetDir,
+			Recipients:          recs,
+			SymmetricPassphrase: symPass,
+			SigningKey:          signer,
+			SigningPassphrase:   signerPass,
+			UseArmor:            *armorOut,
+			Compress:            true,
+			RecordHistory:       true,
+		})
+		if sErr != nil {
+			return sErr
+		}
+		fmt.Fprintf(env.stdout, tr("Đã đóng gói Stealth %d tệp -> %s (%s)\n", "Packaged %d stealth file(s) -> %s (%s)\n"),
+			res.EntryCount, res.OutDir, filepath.Base(res.IndexPath))
+		return nil
+	}
+
+	dest, n, err := encryptAdvancedCLI(env.store, app.EncryptFilesRequest{
+		Paths:               []string{*inPath},
+		OutDir:              *outDir,
+		OutPath:             *outPath,
+		ForceOverwrite:      *force,
+		SymmetricPassphrase: symPass,
+		SigningKey:          signer,
+		SigningPassphrase:   signerPass,
+		UseArmor:            *armorOut,
+		Compress:            true,
+	}, *to, *sym)
 	if err != nil {
 		return err
 	}
@@ -507,6 +788,10 @@ func runEncrypt(env cliEnv, args []string) error {
 }
 
 func decryptFileCLI(store *vault.Store, inPath, outPath, pass string, force bool) (string, pgp.DecryptOutcome, error) {
+	return decryptAdvancedCLI(store, inPath, outPath, pass, force, false)
+}
+
+func decryptAdvancedCLI(store *vault.Store, inPath, outPath, pass string, force, requireSigned bool) (string, pgp.DecryptOutcome, error) {
 	if inPath == "" {
 		return "", pgp.DecryptOutcome{}, errors.New(tr("thiếu --in", "--in is required"))
 	}
@@ -514,19 +799,16 @@ func decryptFileCLI(store *vault.Store, inPath, outPath, pass string, force bool
 	if err != nil {
 		return "", pgp.DecryptOutcome{}, err
 	}
-	passMap := map[string]string{}
-	for _, k := range snap.Keyring {
-		if k.Kind == "keypair" {
-			passMap[k.ID] = pass
-		}
-	}
+	passMap := buildPassMapCLI(store, snap.Keyring, pass)
 	res, err := app.NewService(store, nil).DecryptFile(app.DecryptFileRequest{
-		InPath:              inPath,
-		OutPath:             outPath,
-		ForceOverwrite:      force,
-		UseSenderFilename:   false,
-		PassphrasesByKeyID:  passMap,
-		SymmetricPassphrase: pass,
+		InPath:               inPath,
+		OutPath:              outPath,
+		ForceOverwrite:       force,
+		UseSenderFilename:    false,
+		PassphrasesByKeyID:   passMap,
+		SymmetricPassphrase:  pass,
+		RequireTrustedSigner: requireSigned,
+		RecordHistory:        true,
 	})
 	if err != nil {
 		return "", pgp.DecryptOutcome{}, err
@@ -537,10 +819,13 @@ func decryptFileCLI(store *vault.Store, inPath, outPath, pass string, force bool
 func runDecrypt(env cliEnv, args []string) error {
 	fs := flag.NewFlagSet("decrypt", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
-	inPath := fs.String("in", "", tr("File đã mã hóa", "Encrypted input file"))
-	outPath := fs.String("out", "", tr("File giải mã đầu ra", "Decrypted output file"))
+	inPath := fs.String("in", "", tr("File hoặc thư mục Stealth đã mã hóa", "Encrypted input file or Stealth folder"))
+	outPath := fs.String("out", "", tr("File hoặc thư mục đầu ra", "Decrypted output file or folder"))
+	outDir := fs.String("out-dir", "", tr("Thư mục đầu ra cho --stealth", "Output folder for --stealth"))
 	pass := fs.String("pass", "", "Passphrase")
-	force := fs.Bool("force", false, tr("Ghi đè nếu --out đã tồn tại", "Overwrite --out if it exists"))
+	stealth := fs.Bool("stealth", false, tr("Giải mã gói Stealth (_keynix_index.pgp + *.knx)", "Extract Stealth Share (_keynix_index.pgp + *.knx)"))
+	requireSigned := fs.Bool("require-signed", false, tr("Bắt buộc chữ ký hợp lệ & đáng tin cậy", "Require a valid trusted sender signature"))
+	force := fs.Bool("force", false, tr("Ghi đè nếu file đầu ra đã tồn tại", "Overwrite output file if it exists"))
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -548,7 +833,17 @@ func runDecrypt(env cliEnv, args []string) error {
 		warnPassFlag(env, "--pass")
 	}
 
-	dest, res, err := decryptFileCLI(env.store, *inPath, *outPath, *pass, *force)
+	if *stealth {
+		return runDecryptStealthCLI(env, *inPath, *outDir, *outPath, *pass, *force, *requireSigned)
+	}
+
+	usedPass := *pass
+	dest, res, err := decryptAdvancedCLI(env.store, *inPath, *outPath, usedPass, *force, *requireSigned)
+	if err != nil && usedPass == "" && env.readSecret != nil && isPassphraseRetryableErr(err) {
+		if p, pErr := env.readSecret(tr("Passphrase khóa / đối xứng: ", "Key / symmetric passphrase: ")); pErr == nil && p != "" {
+			dest, res, err = decryptAdvancedCLI(env.store, *inPath, *outPath, p, *force, *requireSigned)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -559,6 +854,61 @@ func runDecrypt(env cliEnv, args []string) error {
 	for _, s := range res.Signatures {
 		valid := s.Valid != nil && *s.Valid
 		fmt.Fprintf(env.stdout, tr("Chữ ký: hợp lệ=%v  KeyID=%s  %s\n", "Signature: valid=%v  KeyID=%s  %s\n"), valid, s.KeyID, s.SignerName)
+		if !valid {
+			return exitCodeError{code: 2}
+		}
+	}
+	return nil
+}
+
+func runDecryptStealthCLI(env cliEnv, srcDir, outDir, outAlias, pass string, force, requireSigned bool) error {
+	if strings.TrimSpace(srcDir) == "" {
+		return errors.New(tr("thiếu --in", "--in is required"))
+	}
+	targetOut := strings.TrimSpace(outDir)
+	if targetOut == "" {
+		targetOut = strings.TrimSpace(outAlias)
+	}
+	if targetOut == "" {
+		return errors.New(tr("thiếu --out-dir cho giải mã Stealth", "--out-dir is required for --stealth"))
+	}
+	snap, err := env.store.Snapshot()
+	if err != nil {
+		return err
+	}
+	idxPath := filepath.Join(srcDir, app.StealthIndexFilename)
+	rawIdx, err := app.ReadRegularFileLimited(idxPath, 16<<20)
+	if err != nil {
+		return err
+	}
+	svc := app.NewService(env.store, nil)
+	passMap := buildPassMapCLI(env.store, snap.Keyring, pass)
+	idxRes, err := svc.OpenStealthIndex(rawIdx, passMap, pass, requireSigned)
+	if err != nil && pass == "" && env.readSecret != nil && isPassphraseRetryableErr(err) {
+		if p, pErr := env.readSecret(tr("Passphrase khóa / đối xứng: ", "Key / symmetric passphrase: ")); pErr == nil && p != "" {
+			pass = p
+			passMap = buildPassMapCLI(env.store, snap.Keyring, pass)
+			idxRes, err = svc.OpenStealthIndex(rawIdx, passMap, pass, requireSigned)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range idxRes.Index.Entries {
+		exRes, eErr := svc.ExtractStealthEntry(context.Background(), app.ExtractStealthRequest{
+			SourceDir:            srcDir,
+			Entry:                entry,
+			OutDir:               targetOut,
+			ForceOverwrite:       force,
+			PassphrasesByKeyID:   passMap,
+			SymmetricPassphrase:  pass,
+			RequireTrustedSigner: requireSigned,
+		})
+		if eErr != nil {
+			return eErr
+		}
+		fmt.Fprintf(env.stdout, tr("Đã giải mã Stealth -> %s (%d byte, sha256=%s)\n", "Extracted Stealth -> %s (%d bytes, sha256=%s)\n"),
+			exRes.OutputPath, exRes.BytesWritten, exRes.SHA256[:12])
 	}
 	return nil
 }
@@ -571,15 +921,9 @@ func signFileCLI(store *vault.Store, inPath, outPath, keyID, pass string, force 
 	if err != nil {
 		return "", err
 	}
-	var signer *pgp.StoredKey
-	for i := range snap.Keyring {
-		if snap.Keyring[i].Kind == "keypair" && (keyID == "" || strings.EqualFold(snap.Keyring[i].ID, keyID)) {
-			signer = &snap.Keyring[i]
-			break
-		}
-	}
-	if signer == nil {
-		return "", errors.New(tr("không tìm thấy private key phù hợp", "no matching private key found"))
+	signer, err := findSignerKeyCLI(snap.Keyring, keyID)
+	if err != nil {
+		return "", err
 	}
 	return app.NewService(store, nil).SignFile(app.SignFileRequest{
 		InPath:         inPath,
@@ -587,6 +931,7 @@ func signFileCLI(store *vault.Store, inPath, outPath, keyID, pass string, force 
 		ForceOverwrite: force,
 		Signer:         *signer,
 		Passphrase:     pass,
+		RecordHistory:  true,
 	})
 }
 
@@ -597,6 +942,7 @@ func runSign(env cliEnv, args []string) error {
 	outPath := fs.String("out", "", tr("Đường dẫn file chữ ký", "Signature output path"))
 	keyID := fs.String("key", "", tr("Key ID dùng để ký", "Signing Key ID"))
 	pass := fs.String("pass", "", tr("Passphrase của khóa", "Key passphrase"))
+	clearSign := fs.Bool("cleartext", false, tr("Ký văn bản ASCII cleartext thay vì tách rời", "Create ASCII cleartext signature instead of detached .sig.asc"))
 	force := fs.Bool("force", false, tr("Ghi đè nếu file đầu ra đã tồn tại", "Overwrite output file if it exists"))
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -604,8 +950,40 @@ func runSign(env cliEnv, args []string) error {
 	if *pass != "" {
 		warnPassFlag(env, "--pass")
 	}
+	if *inPath == "" {
+		return errors.New(tr("thiếu --in", "--in is required"))
+	}
+	snap, err := env.store.Snapshot()
+	if err != nil {
+		return err
+	}
+	signer, err := findSignerKeyCLI(snap.Keyring, *keyID)
+	if err != nil {
+		return err
+	}
+	usePass, err := resolveKeyPassCLI(env, *signer, *pass, fmt.Sprintf(tr("Passphrase cho khóa %s: ", "Passphrase for key %s: "), signer.ID))
+	if err != nil {
+		return err
+	}
 
-	dest, err := signFileCLI(env.store, *inPath, *outPath, *keyID, *pass, *force)
+	if *clearSign {
+		raw, rErr := readRegularFileLimited(*inPath, pgp.MaxDecryptedSize)
+		if rErr != nil {
+			return rErr
+		}
+		signed, sErr := app.NewService(env.store, nil).SignCleartext(string(raw), *signer, usePass, true)
+		if sErr != nil {
+			return sErr
+		}
+		dest, wErr := writeCLIOutputFile(*outPath, filepath.Dir(*inPath), filepath.Base(*inPath)+".signed.asc", []byte(signed), 0o644, *force)
+		if wErr != nil {
+			return wErr
+		}
+		fmt.Fprintf(env.stdout, tr("Đã ký cleartext -> %s\n", "Signed cleartext -> %s\n"), dest)
+		return nil
+	}
+
+	dest, err := signFileCLI(env.store, *inPath, *outPath, signer.ID, usePass, *force)
 	if err != nil {
 		return err
 	}
@@ -623,15 +1001,33 @@ func verifyFileCLI(store *vault.Store, inPath, sigPath string) ([]pgp.SignatureI
 func runVerify(env cliEnv, args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
-	inPath := fs.String("in", "", tr("File gốc", "Original file"))
+	inPath := fs.String("in", "", tr("File gốc hoặc file cleartext", "Original file or cleartext-signed file"))
 	sigPath := fs.String("sig", "", tr("File chữ ký tách rời", "Detached signature file"))
+	clearVerify := fs.Bool("cleartext", false, tr("Xác minh văn bản cleartext (--in)", "Verify ASCII cleartext signed message (--in)"))
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	sigs, err := verifyFileCLI(env.store, *inPath, *sigPath)
+	var sigs []pgp.SignatureInfo
+	var err error
+	if *clearVerify || (*sigPath == "" && *inPath != "") {
+		raw, rErr := readRegularFileLimited(*inPath, pgp.MaxDecryptedSize)
+		if rErr != nil {
+			return rErr
+		}
+		if *clearVerify || strings.Contains(string(raw), "-----BEGIN PGP SIGNED MESSAGE-----") {
+			_, sigs, err = app.NewService(env.store, nil).VerifyCleartext(string(raw), true)
+		} else {
+			sigs, err = verifyFileCLI(env.store, *inPath, *sigPath)
+		}
+	} else {
+		sigs, err = verifyFileCLI(env.store, *inPath, *sigPath)
+	}
 	if err != nil {
 		return err
+	}
+	if len(sigs) == 0 {
+		return exitCodeError{code: 2, err: errors.New(tr("không tìm thấy chữ ký hợp lệ", "no valid signatures found"))}
 	}
 	for _, s := range sigs {
 		valid := s.Valid != nil && *s.Valid
@@ -640,6 +1036,39 @@ func runVerify(env cliEnv, args []string) error {
 			return exitCodeError{code: 2}
 		}
 	}
+	return nil
+}
+
+func runShred(env cliEnv, args []string) error {
+	fs := flag.NewFlagSet("shred", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+	inPath := fs.String("in", "", tr("Tệp cần ghi đè 2-pass và xóa vĩnh viễn", "File to overwrite 2-pass and permanently delete"))
+	yes := fs.Bool("yes", false, tr("Bỏ qua hỏi xác nhận", "Skip confirmation prompt"))
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*inPath) == "" {
+		return errors.New(tr("thiếu --in", "--in is required"))
+	}
+	if _, err := app.CheckRegularFileLimited(*inPath, pgp.MaxDecryptedSize); err != nil {
+		return err
+	}
+	if !*yes {
+		fmt.Fprintf(env.stdout, tr("Ghi đè ngẫu nhiên + 0x00 và XÓA VĨNH VIỄN %s? [y/N]: ", "Overwrite and PERMANENTLY shred %s? [y/N]: "), *inPath)
+		sc := bufio.NewScanner(env.stdin)
+		if !sc.Scan() {
+			return errors.New(tr("đã hủy thao tác shred", "shred cancelled"))
+		}
+		ans := strings.ToLower(strings.TrimSpace(sc.Text()))
+		if ans != "y" && ans != "yes" {
+			return errors.New(tr("đã hủy thao tác shred", "shred cancelled"))
+		}
+	}
+	if err := cloud.ShredLocalFile(*inPath); err != nil {
+		return err
+	}
+	env.store.AddHistory("shred", filepath.Base(*inPath), "success", "2-pass")
+	fmt.Fprintf(env.stdout, tr("Đã hủy vĩnh viễn -> %s\n", "Securely shredded -> %s\n"), *inPath)
 	return nil
 }
 
@@ -662,7 +1091,7 @@ func fetchLinkCLI(ctx context.Context, rawURL, outPath string, force bool) (clou
 func runFetchLink(env cliEnv, args []string) error {
 	fs := flag.NewFlagSet("fetch-link", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
-	rawURL := fs.String("url", "", tr("URL Google Drive / Dropbox / GitHub / trực tiếp", "Google Drive / Dropbox / GitHub / direct URL"))
+	rawURL := fs.String("url", "", tr("URL Google Drive / OneDrive / Dropbox / GitHub / trực tiếp", "Google Drive / OneDrive / Dropbox / GitHub / direct URL"))
 	outPath := fs.String("out", "", tr("Tên file đầu ra", "Output filename"))
 	force := fs.Bool("force", false, tr("Ghi đè nếu --out đã tồn tại", "Overwrite --out if it exists"))
 	if err := fs.Parse(args); err != nil {

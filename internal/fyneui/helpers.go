@@ -322,14 +322,6 @@ func (ui *AppUI) addMonitoredItem(
 	return ui.addMonitoredItemWithOpts(sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL, pgp.ComputeSHA256(encBytes), out, MonitoredItemOpts{})
 }
 
-func (ui *AppUI) addMonitoredItemWithCipherSHA(
-	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
-	encSHA256 string,
-	out pgp.DecryptOutcome,
-) string {
-	return ui.addMonitoredItemWithOpts(sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL, encSHA256, out, MonitoredItemOpts{})
-}
-
 func (ui *AppUI) addMonitoredItemWithOpts(
 	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
 	encSHA256 string,

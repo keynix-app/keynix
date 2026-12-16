@@ -780,12 +780,21 @@ func TestLocalDirAutoRefreshWatcher(t *testing.T) {
 	}
 	ui.startLocalWatcher()
 
-	// Wait past first baseline tick, then write a remote file into sharedDir.
-	time.Sleep(50 * time.Millisecond)
+	// Wait deterministically for the watcher to capture the baseline fingerprint.
+	baseDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(baseDeadline) {
+		if ui.hasWatchBaseline(sharedDir) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !ui.hasWatchBaseline(sharedDir) {
+		t.Fatalf("expected local dir watcher to capture baseline fingerprint")
+	}
 	if err := os.WriteFile(filepath.Join(sharedDir, "incoming.pdf.pgp"), []byte("cipher"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if reloads.Load() > 0 {
 			break

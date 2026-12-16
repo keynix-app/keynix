@@ -34,13 +34,23 @@ func (ui *AppUI) setWatchTarget(dir, activeNav string) {
 	ui.watchMu.Lock()
 	ui.watchDir = dir
 	ui.watchActive = activeNav == "local" && dir != ""
+	if !ui.watchActive || ui.watchBaselineDir != dir {
+		ui.watchBaselineDir = ""
+	}
 	ui.watchMu.Unlock()
+}
+
+func (ui *AppUI) hasWatchBaseline(dir string) bool {
+	ui.watchMu.Lock()
+	defer ui.watchMu.Unlock()
+	return ui.watchBaselineDir == dir && dir != ""
 }
 
 func (ui *AppUI) stopLocalWatcher() {
 	ui.watchMu.Lock()
 	ui.watchDir = ""
 	ui.watchActive = false
+	ui.watchBaselineDir = ""
 	if ui.watchStop != nil {
 		close(ui.watchStop)
 		ui.watchStop = nil
@@ -50,6 +60,7 @@ func (ui *AppUI) stopLocalWatcher() {
 
 func (ui *AppUI) startLocalWatcher() {
 	ui.watchMu.Lock()
+	ui.watchBaselineDir = ""
 	if ui.watchStop != nil {
 		close(ui.watchStop)
 	}
@@ -74,6 +85,9 @@ func (ui *AppUI) startLocalWatcher() {
 			if !active || dir == "" {
 				lastDir = ""
 				lastFP = ""
+				ui.watchMu.Lock()
+				ui.watchBaselineDir = ""
+				ui.watchMu.Unlock()
 				continue
 			}
 			snap, err := ui.store.Snapshot()
@@ -95,6 +109,11 @@ func (ui *AppUI) startLocalWatcher() {
 			} else {
 				lastDir = dir
 				lastFP = fp
+				ui.watchMu.Lock()
+				if ui.watchDir == dir && ui.watchActive {
+					ui.watchBaselineDir = dir
+				}
+				ui.watchMu.Unlock()
 			}
 		}
 	}()
