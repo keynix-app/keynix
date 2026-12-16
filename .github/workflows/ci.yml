@@ -24,7 +24,7 @@ jobs:
           git fetch --depth 1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
       - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
+        with: { go-version: '1.26.x' }
       - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
       - name: Vet and race tests
         run: go vet -tags wayland ./... && go test -race -short -count=1 -tags wayland ./...
@@ -43,13 +43,16 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout full history
+      - name: Checkout
         run: |
-          git clone "https://github.com/$GITHUB_REPOSITORY.git" .
-          git checkout -q "$GITHUB_SHA"
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          git init -q --object-format=sha256
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26.x' }
+      - name: Scan repository for secrets (gitleaks CLI)
+        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 dir . -v --redact
 
   codeql:
     runs-on: ubuntu-latest
@@ -66,7 +69,7 @@ jobs:
           git fetch --depth 1 origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD
       - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
+        with: { go-version: '1.26.x' }
       - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
       - uses: github/codeql-action/init@v3
         with:

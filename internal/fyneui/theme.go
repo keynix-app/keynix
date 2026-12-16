@@ -20,9 +20,6 @@ var fontMonoBytes []byte
 //go:embed assets/icon.png
 var appIconBytes []byte
 
-//go:embed assets/key.svg
-var keyIconBytes []byte
-
 //go:embed assets/globe.svg
 var globeIconBytes []byte
 
@@ -35,7 +32,6 @@ var (
 	resMono    = fyne.NewStaticResource("DejaVuSansMono.ttf", fontMonoBytes)
 	resAppIcon = fyne.NewStaticResource("icon.png", appIconBytes)
 	// Monochrome SVG icons recoloured to the theme foreground.
-	resKeyIcon   = theme.NewThemedResource(fyne.NewStaticResource("key.svg", keyIconBytes))
 	resGlobeIcon = theme.NewThemedResource(fyne.NewStaticResource("globe.svg", globeIconBytes))
 	resLockIcon  = theme.NewThemedResource(fyne.NewStaticResource("lock.svg", lockIconBytes))
 )

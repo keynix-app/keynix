@@ -7,7 +7,7 @@ import (
 )
 
 // ErrAlreadyRunning means another Keynix window already has this vault open.
-var ErrAlreadyRunning = errors.New("Keynix is already running")
+var ErrAlreadyRunning = errors.New("another Keynix instance is already running")
 
 // InstanceLock keeps other Keynix windows from opening the same vault. Two windows
 // would each hold their own in-memory copy and overwrite each other's changes on save.

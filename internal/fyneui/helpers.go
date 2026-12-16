@@ -88,7 +88,7 @@ func (ui *AppUI) notify(msg string) {
 }
 
 func (ui *AppUI) copySensitive(text string) {
-	ui.win.Clipboard().SetContent(text)
+	ui.fyneApp.Clipboard().SetContent(text)
 	snap, err := ui.store.Snapshot()
 	sec := 45
 	if err == nil {
@@ -105,7 +105,7 @@ func (ui *AppUI) copySensitive(text string) {
 		time.Sleep(time.Duration(sec) * time.Second)
 		fyne.Do(func() {
 			if ui.clipClearToken == token {
-				ui.win.Clipboard().SetContent("")
+				ui.fyneApp.Clipboard().SetContent("")
 				ui.notify(ui.tr("Đã tự động xóa dữ liệu nhạy cảm khỏi Clipboard.", "Sensitive clipboard auto-cleared."))
 			}
 		})

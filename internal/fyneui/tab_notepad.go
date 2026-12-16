@@ -219,11 +219,11 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 	}
 
 	pasteBtn := widget.NewButtonWithIcon(ui.tr("Dán Clipboard", "Paste"), theme.ContentPasteIcon(), func() {
-		editor.SetText(ui.win.Clipboard().Content())
+		editor.SetText(ui.fyneApp.Clipboard().Content())
 	})
 	copyBtn := widget.NewButtonWithIcon(ui.tr("Sao chép", "Copy"), theme.ContentCopyIcon(), func() {
 		if strings.Contains(editor.Text, "-----BEGIN PGP MESSAGE-----") {
-			ui.win.Clipboard().SetContent(editor.Text)
+			ui.fyneApp.Clipboard().SetContent(editor.Text)
 			ui.notify(ui.tr("Đã sao chép văn bản mã hóa.", "Copied encrypted block."))
 		} else {
 			ui.copySensitive(editor.Text)
@@ -234,7 +234,7 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 		if err != nil {
 			return
 		}
-		matched, missing := pgp.MatchEmailsFromText(snap.Keyring, ui.win.Clipboard().Content())
+		matched, missing := pgp.MatchEmailsFromText(snap.Keyring, ui.fyneApp.Clipboard().Content())
 		idSet := map[string]bool{}
 		for _, id := range matched {
 			idSet[id] = true

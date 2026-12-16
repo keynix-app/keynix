@@ -270,7 +270,7 @@ func FetchRemoteLink(ctx context.Context, rawURL string) (FetchResult, error) {
 			}
 		}
 		if strings.Contains(ct, "text/html") {
-			return FetchResult{}, errors.New("Google Drive returned an HTML page instead of the file. Ensure link sharing is set to 'Anyone with the link'")
+			return FetchResult{}, errors.New("received an HTML page from Google Drive instead of the file — ensure link sharing is set to 'Anyone with the link'")
 		}
 	}
 

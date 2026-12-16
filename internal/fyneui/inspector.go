@@ -288,7 +288,7 @@ func (ui *AppUI) buildKeyItemInspector(k pgp.StoredKey) fyne.CanvasObject {
 		ui.showKeyInspectorDialog(k)
 	})
 	copyPubBtn := widget.NewButtonWithIcon(ui.tr("Sao chép Public Key", "Copy Public Key"), theme.ContentCopyIcon(), func() {
-		ui.win.Clipboard().SetContent(k.PublicKeyArmored)
+		ui.fyneApp.Clipboard().SetContent(k.PublicKeyArmored)
 		ui.notify(fmt.Sprintf(ui.tr("Đã sao chép Public Key %s", "Copied public key %s"), k.ID))
 	})
 	uploadBtn := widget.NewButtonWithIcon(ui.tr("Tải lên keys.openpgp.org", "Upload to Keyserver"), theme.UploadIcon(), func() {

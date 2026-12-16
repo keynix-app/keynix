@@ -211,7 +211,7 @@ func (ui *AppUI) lockNow() {
 	ui.bgStarted = false
 	ui.progressGen++
 	if ui.clipClearToken != 0 {
-		ui.win.Clipboard().SetContent("")
+		ui.fyneApp.Clipboard().SetContent("")
 		ui.clipClearToken = 0
 	}
 	ui.selectedItem = nil
@@ -379,7 +379,7 @@ func (ui *AppUI) showMainWorkspace() {
 	}
 
 	clipBtn := newToolBtn(ui.tr("Dán Clipboard", "Paste"), theme.ContentPasteIcon(), func() {
-		clip := strings.TrimSpace(ui.win.Clipboard().Content())
+		clip := strings.TrimSpace(ui.fyneApp.Clipboard().Content())
 		if clip == "" {
 			ui.notify(ui.tr("Clipboard đang trống.", "Clipboard is empty."))
 			return

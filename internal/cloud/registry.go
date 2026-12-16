@@ -119,7 +119,7 @@ func (g *googleDriveBackend) Descriptor() BackendDescriptor {
 
 func (g *googleDriveBackend) List(ctx context.Context, auth BackendAuth, folderOrPath, query string) ([]CloudFileEntry, error) {
 	if auth.AccessToken == "" {
-		return nil, errors.New("Google Drive access token is missing")
+		return nil, errors.New("missing Google Drive access token")
 	}
 	return ListGoogleDriveFiles(ctx, auth.AccessToken, folderOrPath, query)
 }
@@ -161,7 +161,7 @@ func (d *dropboxBackend) Descriptor() BackendDescriptor {
 
 func (d *dropboxBackend) List(ctx context.Context, auth BackendAuth, folderOrPath, query string) ([]CloudFileEntry, error) {
 	if auth.AccessToken == "" {
-		return nil, errors.New("Dropbox access token is missing")
+		return nil, errors.New("missing Dropbox access token")
 	}
 	return ListDropboxFiles(ctx, auth.AccessToken, folderOrPath)
 }

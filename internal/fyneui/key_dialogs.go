@@ -98,7 +98,7 @@ func (ui *AppUI) showImportKeyDialog() {
 	})
 
 	fromClipBtn := widget.NewButton(ui.tr("Dán Clipboard", "Paste Clipboard"), func() {
-		armoredEntry.SetText(ui.win.Clipboard().Content())
+		armoredEntry.SetText(ui.fyneApp.Clipboard().Content())
 	})
 
 	content := container.NewBorder(container.NewHBox(fromFileBtn, fromClipBtn), nil, nil, nil, armoredEntry)
@@ -166,7 +166,7 @@ func (ui *AppUI) showKeyInspectorDialog(k pgp.StoredKey) {
 	details, _ := pgp.InspectKeyDetails(k)
 
 	copyFprBtn := widget.NewButtonWithIcon(ui.tr("Sao chép Fingerprint", "Copy Fingerprint"), theme.ContentCopyIcon(), func() {
-		ui.win.Clipboard().SetContent(k.Fingerprint)
+		ui.fyneApp.Clipboard().SetContent(k.Fingerprint)
 		ui.notify(ui.tr("Đã sao chép Fingerprint", "Copied fingerprint"))
 	})
 

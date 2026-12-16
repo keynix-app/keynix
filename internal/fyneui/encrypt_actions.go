@@ -630,7 +630,7 @@ func (ui *AppUI) shareCloudFile(cf cloud.CloudFileEntry) {
 				ui.showErr(sErr)
 				return
 			}
-			ui.win.Clipboard().SetContent(shareURL)
+			ui.fyneApp.Clipboard().SetContent(shareURL)
 			dialog.ShowInformation(ui.tr("Link chia sẻ đã sao chép", "Public Share Link Copied"), shareURL, ui.win)
 		})
 	}()

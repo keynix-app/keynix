@@ -108,17 +108,6 @@ func (b *boundedReadCloser) Close() error {
 	return b.rc.Close()
 }
 
-func readBoundedBody(r io.Reader, maxBytes int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("file exceeds maximum size limit (%d MB)", maxBytes/1024/1024)
-	}
-	return data, nil
-}
-
 func decodeBoundedJSON(r io.Reader, dst any) error {
 	return json.NewDecoder(io.LimitReader(r, 4<<20)).Decode(dst)
 }
@@ -438,7 +427,7 @@ func postOAuthTokenForm(ctx context.Context, provider string, form url.Values) (
 
 func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) ([]CloudFileEntry, error) {
 	if token == "" {
-		return nil, errors.New("Google Drive is not connected")
+		return nil, errors.New("not connected to Google Drive")
 	}
 	if folderID == "" {
 		folderID = "root"
@@ -485,7 +474,7 @@ func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) (
 		if payload.Error != nil && payload.Error.Message != "" {
 			return nil, errors.New(payload.Error.Message)
 		}
-		return nil, fmt.Errorf("Google Drive API error (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("failed to list Google Drive files (%d)", resp.StatusCode)
 	}
 
 	out := make([]CloudFileEntry, 0, len(payload.Files))
@@ -531,7 +520,7 @@ func DownloadGoogleDriveStream(ctx context.Context, token, fileID string) (io.Re
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("Google Drive download failed (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("failed to download from Google Drive (%d)", resp.StatusCode)
 	}
 	return &boundedReadCloser{rc: resp.Body, maxBytes: maxCloudDownloadBytes}, nil
 }
@@ -615,7 +604,7 @@ func UploadGoogleDriveStream(ctx context.Context, token, filename string, r io.R
 		if out.Error != nil && out.Error.Message != "" {
 			return "", errors.New(out.Error.Message)
 		}
-		return "", fmt.Errorf("Google Drive upload failed (%d)", resp.StatusCode)
+		return "", fmt.Errorf("failed to upload to Google Drive (%d)", resp.StatusCode)
 	}
 	return out.ID, nil
 }
@@ -642,7 +631,7 @@ func ShareGoogleDriveFile(ctx context.Context, token, fileID string) (string, er
 		if errBody.Error != nil && errBody.Error.Message != "" {
 			return "", errors.New(errBody.Error.Message)
 		}
-		return "", fmt.Errorf("Google Drive share failed (%d)", resp.StatusCode)
+		return "", fmt.Errorf("failed to share Google Drive file (%d)", resp.StatusCode)
 	}
 	return fmt.Sprintf("https://drive.google.com/file/d/%s/view?usp=sharing", fileID), nil
 }
@@ -651,7 +640,7 @@ func ShareGoogleDriveFile(ctx context.Context, token, fileID string) (string, er
 
 func ListDropboxFiles(ctx context.Context, token, folderPath string) ([]CloudFileEntry, error) {
 	if token == "" {
-		return nil, errors.New("Dropbox is not connected")
+		return nil, errors.New("not connected to Dropbox")
 	}
 	if folderPath == "/" {
 		folderPath = ""
@@ -682,7 +671,7 @@ func ListDropboxFiles(ctx context.Context, token, folderPath string) ([]CloudFil
 		if payload.ErrorSummary != "" {
 			return nil, errors.New(payload.ErrorSummary)
 		}
-		return nil, fmt.Errorf("Dropbox API error (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("failed to list Dropbox files (%d)", resp.StatusCode)
 	}
 	out := make([]CloudFileEntry, 0, len(payload.Entries))
 	for _, e := range payload.Entries {
@@ -733,7 +722,7 @@ func DownloadDropboxStream(ctx context.Context, token, filePath string) (io.Read
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("Dropbox download failed (%d)", resp.StatusCode)
+		return nil, fmt.Errorf("failed to download from Dropbox (%d)", resp.StatusCode)
 	}
 	return &boundedReadCloser{rc: resp.Body, maxBytes: maxCloudDownloadBytes}, nil
 }
@@ -776,7 +765,7 @@ func UploadDropboxStream(ctx context.Context, token, targetPath string, r io.Rea
 		if out.ErrorSummary != "" {
 			return "", errors.New(out.ErrorSummary)
 		}
-		return "", fmt.Errorf("Dropbox upload failed (%d)", resp.StatusCode)
+		return "", fmt.Errorf("failed to upload to Dropbox (%d)", resp.StatusCode)
 	}
 	return out.PathDisplay, nil
 }

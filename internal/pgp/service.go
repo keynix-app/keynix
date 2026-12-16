@@ -1177,7 +1177,7 @@ func DetectPgpArtifact(data []byte, filename string) string {
 	}
 	txt := string(sample)
 	switch {
-	case strings.Contains(txt, "-----BEGIN PGP PRIVATE KEY BLOCK-----"):
+	case strings.Contains(txt, "-----BEGIN PGP PRIVATE KEY BLOCK-----"): //gitleaks:allow
 		return "pgp-private-key"
 	case strings.Contains(txt, "-----BEGIN PGP PUBLIC KEY BLOCK-----"):
 		return "pgp-public-key"
