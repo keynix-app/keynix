@@ -12,8 +12,8 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/cloud"
-	"github.com/keynix-app/keynix/internal/fsutil"
 	"github.com/keynix-app/keynix/internal/pgp"
 	"github.com/keynix-app/keynix/internal/vault"
 )
@@ -74,7 +74,7 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		if selectedMonitorID == "" {
 			return
 		}
-		_ = ui.store.Update(func(d *vault.VaultData) error {
+		if uErr := ui.store.Update(func(d *vault.VaultData) error {
 			for i := range d.Monitored {
 				if d.Monitored[i].ID == selectedMonitorID {
 					b := []byte(monitorEditor.Text)
@@ -85,7 +85,10 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 				}
 			}
 			return nil
-		})
+		}); uErr != nil {
+			ui.showErr(uErr)
+			return
+		}
 		ui.refreshAll()
 		ui.notify(ui.tr("Đã lưu nháp vào Vault.", "Draft saved to vault."))
 	})
@@ -124,44 +127,80 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		}
 		reEncrypt := func(sym string) {
 			plainBytes := []byte(monitorEditor.Text)
-			enc, encErr := pgp.EncryptBytes(plainBytes, target.DecryptedName, recs, sym, nil, "", snap.Settings.DefaultArmorOutput, snap.Settings.DefaultCompress)
-			if encErr != nil {
-				ui.showErr(encErr)
+			targetCopy := *target
+			recsCopy := append([]pgp.StoredKey(nil), recs...)
+			useArmor := snap.Settings.DefaultArmorOutput
+			compress := snap.Settings.DefaultCompress
+			backend, hasCloud := cloud.GetBackend(targetCopy.SourceType)
+
+			finishUI := func(appSvc *app.Service, res app.EncryptBackResult, ebErr error) {
+				if ebErr != nil {
+					ui.showErr(ebErr)
+					return
+				}
+				if res.NeedsCustomSave {
+					dialog.ShowFileSave(func(wc fyne.URIWriteCloser, fErr error) {
+						if fErr != nil || wc == nil {
+							return
+						}
+						_, wErr := wc.Write(res.CipherBytes)
+						cErr := wc.Close()
+						if wErr != nil {
+							ui.showErr(wErr)
+							return
+						}
+						if cErr != nil {
+							ui.showErr(cErr)
+							return
+						}
+						if uErr := appSvc.CommitMonitoredEncryptBack(targetCopy.ID, targetCopy.SourceName, targetCopy.SourceType, plainBytes); uErr != nil {
+							ui.showErr(uErr)
+							return
+						}
+						ui.refreshAll()
+						ui.notify(fmt.Sprintf(ui.tr("Đã Encrypt Back về %s", "Encrypted back to %s"), targetCopy.SourceName))
+					}, ui.win)
+					return
+				}
+				ui.refreshAll()
+				ui.notify(fmt.Sprintf(ui.tr("Đã Encrypt Back về %s", "Encrypted back to %s"), targetCopy.SourceName))
+			}
+
+			appSvc := app.NewService(ui.store, nil)
+			if !hasCloud {
+				res, ebErr := appSvc.EncryptBackMonitored(context.Background(), app.EncryptBackRequest{
+					Target:     targetCopy,
+					PlainBytes: plainBytes,
+					Recipients: recsCopy,
+					Symmetric:  sym,
+					UseArmor:   useArmor,
+					Compress:   compress,
+				})
+				finishUI(appSvc, res, ebErr)
 				return
 			}
-			if target.SourceType == "local-file" {
-				if wErr := fsutil.WriteFileAtomic(target.SourceName, enc, 0o600); wErr != nil {
-					ui.showErr(wErr)
+
+			ui.notify(fmt.Sprintf(ui.tr("Đang Encrypt Back lên %s...", "Encrypting back to %s..."), targetCopy.SourceName))
+			go func() {
+				auth, aErr := ui.freshCloudAuth(context.Background(), targetCopy.SourceType)
+				if aErr != nil {
+					fyne.Do(func() { ui.showErr(aErr) })
 					return
 				}
-			} else if backend, ok := cloud.GetBackend(target.SourceType); ok {
-				auth := snap.CloudAuth.GetBackendAuth(target.SourceType)
-				if _, wErr := backend.Upload(context.Background(), auth, target.SourceName, enc, target.CloudPath, target.CloudFileID); wErr != nil {
-					ui.showErr(wErr)
-					return
-				}
-			} else {
-				dialog.ShowFileSave(func(wc fyne.URIWriteCloser, fErr error) {
-					if fErr != nil || wc == nil {
-						return
-					}
-					_, _ = wc.Write(enc)
-					_ = wc.Close()
-				}, ui.win)
-			}
-			_ = ui.store.Update(func(d *vault.VaultData) error {
-				for i := range d.Monitored {
-					if d.Monitored[i].ID == target.ID {
-						d.Monitored[i].ContentBytesBase64 = base64.StdEncoding.EncodeToString(plainBytes)
-						d.Monitored[i].IsDirty = false
-						d.Monitored[i].LastModifiedAt = time.Now().UTC().Format(time.RFC3339)
-					}
-				}
-				return nil
-			})
-			ui.store.AddHistory("encrypt-back", target.SourceName, "success", target.SourceType)
-			ui.refreshAll()
-			ui.notify(fmt.Sprintf(ui.tr("Đã Encrypt Back về %s", "Encrypted back to %s"), target.SourceName))
+				res, ebErr := appSvc.EncryptBackMonitored(context.Background(), app.EncryptBackRequest{
+					Target:       targetCopy,
+					PlainBytes:   plainBytes,
+					Recipients:   recsCopy,
+					Symmetric:    sym,
+					UseArmor:     useArmor,
+					Compress:     compress,
+					CloudBackend: backend,
+					CloudAuth:    auth,
+				})
+				fyne.Do(func() {
+					finishUI(appSvc, res, ebErr)
+				})
+			}()
 		}
 		if target.IsSymmetric || len(recs) == 0 {
 			ui.promptPassphrase(ui.tr("Passphrase đối xứng cho Encrypt Back", "Symmetric Passphrase for Encrypt Back"), reEncrypt)
@@ -188,7 +227,7 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		if selectedMonitorID == "" {
 			return
 		}
-		_ = ui.store.Update(func(d *vault.VaultData) error {
+		if uErr := ui.store.Update(func(d *vault.VaultData) error {
 			next := make([]vault.MonitoredItem, 0, len(d.Monitored))
 			for _, m := range d.Monitored {
 				if m.ID != selectedMonitorID {
@@ -197,7 +236,10 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 			}
 			d.Monitored = next
 			return nil
-		})
+		}); uErr != nil {
+			ui.showErr(uErr)
+			return
+		}
 		selectedMonitorID = ""
 		monitorEditor.SetText("")
 		ui.selectedItem = nil

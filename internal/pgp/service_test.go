@@ -3,8 +3,13 @@ package pgp
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
 
 func TestKeyGenInspectCertifyAndCrypto(t *testing.T) {
@@ -180,22 +185,20 @@ func TestEncryptAndPackZipWithProgress(t *testing.T) {
 		t.Fatalf("round-trip mismatch: err=%v len=%d", err, len(dec.Data))
 	}
 
-	entries := []struct {
-		Path string
-		Data []byte
-	}{
-		{Path: "a.txt", Data: []byte("alpha")},
-		{Path: "b.txt", Data: []byte("beta")},
+	entries := []ZipStreamEntry{
+		{Path: "a.txt", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("alpha")), nil }},
+		{Path: "b.txt", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("beta")), nil }},
 	}
 	var zipDone []int
-	zb, err := PackZipFilesWithProgress(entries, func(done, total int, _ string) {
+	var zb bytes.Buffer
+	err = PackZipStreamWithProgress(&zb, entries, func(done, total int, _ string) {
 		if total != 2 {
 			t.Fatalf("unexpected zip total %d", total)
 		}
 		zipDone = append(zipDone, done)
 	})
-	if err != nil || len(zb) == 0 {
-		t.Fatalf("PackZipFilesWithProgress failed: err=%v len=%d", err, len(zb))
+	if err != nil || zb.Len() == 0 {
+		t.Fatalf("PackZipStreamWithProgress failed: err=%v len=%d", err, zb.Len())
 	}
 	if len(zipDone) != 2 || zipDone[0] != 1 || zipDone[1] != 2 {
 		t.Fatalf("unexpected zip progress calls: %v", zipDone)
@@ -203,17 +206,15 @@ func TestEncryptAndPackZipWithProgress(t *testing.T) {
 }
 
 func TestPackZipFilesSanitizesZipSlipPaths(t *testing.T) {
-	zb, err := PackZipFiles([]struct {
-		Path string
-		Data []byte
-	}{
-		{Path: "../../etc/passwd", Data: []byte("x")},
-		{Path: "/abs/secret.txt", Data: []byte("y")},
-	})
+	var zb bytes.Buffer
+	err := PackZipStreamWithProgress(&zb, []ZipStreamEntry{
+		{Path: "../../etc/passwd", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("x")), nil }},
+		{Path: "/abs/secret.txt", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("y")), nil }},
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(zb), int64(len(zb)))
+	zr, err := zip.NewReader(bytes.NewReader(zb.Bytes()), int64(zb.Len()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,4 +223,197 @@ func TestPackZipFilesSanitizesZipSlipPaths(t *testing.T) {
 			t.Fatalf("unsafe zip entry path persisted: %q", f.Name)
 		}
 	}
+}
+
+func TestRevocationCertificateGenerateAndApply(t *testing.T) {
+	kp, err := GenerateKeyPair("Revoke Test", "revoke@example.com", "secret-pass", "ecc", 365)
+	if err != nil {
+		t.Fatalf("GenerateKeyPair failed: %v", err)
+	}
+	pubOnly := StoredKey{
+		ID:              kp.ID,
+		Fingerprint:     kp.Fingerprint,
+		Kind:            "public",
+		UserIDs:         kp.UserIDs,
+		PublicKeyArmored: kp.PublicKeyArmored,
+	}
+
+	revokedSelf, revCert, err := GenerateRevocationCertificate(kp, "secret-pass", packet.KeyCompromised, "rotated in test")
+	if err != nil {
+		t.Fatalf("GenerateRevocationCertificate failed: %v", err)
+	}
+	if !revokedSelf.Revoked {
+		t.Fatalf("expected revokedSelf.Revoked = true")
+	}
+	if !strings.Contains(revCert, "BEGIN PGP PUBLIC KEY BLOCK") {
+		t.Fatalf("expected armored revocation certificate block")
+	}
+	if revokedSelf.PrivateKeyArmored != kp.PrivateKeyArmored {
+		t.Fatalf("encrypted PrivateKeyArmored must remain unchanged after revocation")
+	}
+
+	revokedPub, err := ApplyRevocationCertificate(pubOnly, []byte(revCert))
+	if err != nil {
+		t.Fatalf("ApplyRevocationCertificate failed: %v", err)
+	}
+	if !revokedPub.Revoked {
+		t.Fatalf("expected revokedPub.Revoked = true after applying revocation certificate")
+	}
+
+	parsed, err := ParseKeys([]byte(revokedPub.PublicKeyArmored), "test")
+	if err != nil || len(parsed) != 1 || !parsed[0].Revoked {
+		t.Fatalf("expected ParseKeys to detect revocation, err=%v parsed=%+v", err, parsed)
+	}
+}
+
+func TestStreamEncryptDecryptAndProvider(t *testing.T) {
+	prov := DefaultProvider()
+	if prov.Name() != "openpgp" {
+		t.Fatalf("unexpected provider name %q", prov.Name())
+	}
+	kp, err := GenerateKeyPair("Stream User", "stream@example.com", "stream-pass", "ecc", 365)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payload := strings.Repeat("Streaming OpenPGP verification block! ", 4000)
+	var cipherBuf bytes.Buffer
+	var lastWritten int64
+	err = prov.EncryptStream(&cipherBuf, strings.NewReader(payload), EncryptStreamOptions{
+		Filename:          "report.txt",
+		TotalSize:         int64(len(payload)),
+		Recipients:        []StoredKey{kp},
+		SigningKey:        &kp,
+		SigningPassphrase: "stream-pass",
+		UseArmor:          true,
+		Compress:          true,
+		OnProgress: func(written, total int64) {
+			lastWritten = written
+		},
+	})
+	if err != nil {
+		t.Fatalf("EncryptStream failed: %v", err)
+	}
+	if lastWritten != int64(len(payload)) {
+		t.Fatalf("expected progress total %d, got %d", len(payload), lastWritten)
+	}
+
+	var plainBuf bytes.Buffer
+	out, err := prov.DecryptStream(&plainBuf, bytes.NewReader(cipherBuf.Bytes()), DecryptStreamOptions{
+		Keyring:            []StoredKey{kp},
+		PassphrasesByKeyID: map[string]string{kp.ID: "stream-pass"},
+	})
+	if err != nil {
+		t.Fatalf("DecryptStream failed: %v", err)
+	}
+	if plainBuf.String() != payload {
+		t.Fatalf("stream decrypted content mismatch")
+	}
+	if out.DecryptedSize != int64(len(payload)) || len(out.Signatures) != 1 || out.Signatures[0].Valid == nil || !*out.Signatures[0].Valid {
+		t.Fatalf("unexpected stream metadata/signature: %+v", out)
+	}
+
+	// Enforce MaxOutputBytes limit while streaming
+	var truncated bytes.Buffer
+	if _, err := prov.DecryptStream(&truncated, bytes.NewReader(cipherBuf.Bytes()), DecryptStreamOptions{
+		Keyring:            []StoredKey{kp},
+		PassphrasesByKeyID: map[string]string{kp.ID: "stream-pass"},
+		MaxOutputBytes:     128,
+	}); !errors.Is(err, ErrMessageTooLarge) {
+		t.Fatalf("expected ErrMessageTooLarge for 128-byte cap, got %v", err)
+	}
+
+	// PackZipStreamWithProgress
+	var zipBuf bytes.Buffer
+	err = PackZipStreamWithProgress(&zipBuf, []ZipStreamEntry{
+		{Path: "../evil/hello.txt", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("hi")), nil }},
+	}, nil)
+	if err != nil {
+		t.Fatalf("PackZipStreamWithProgress failed: %v", err)
+	}
+}
+
+func TestEncryptRejectsRevokedExpiredAndNeverTrustKeys(t *testing.T) {
+	kp, err := GenerateKeyPair("Recipient Check", "check@example.com", "pass", "ecc", 365)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoked key
+	revoked, _, err := GenerateRevocationCertificate(kp, "pass", packet.KeyCompromised, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := EncryptStream(&out, strings.NewReader("hello"), EncryptStreamOptions{Recipients: []StoredKey{revoked}}); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("expected revoked recipient rejection, got %v", err)
+	}
+
+	// Expired key
+	past := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	expired := kp
+	expired.ExpiresAt = &past
+	if err := EncryptStream(&out, strings.NewReader("hello"), EncryptStreamOptions{Recipients: []StoredKey{expired}}); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected expired recipient rejection, got %v", err)
+	}
+
+	// OwnerTrust == "never"
+	never := kp
+	never.OwnerTrust = "never"
+	if err := EncryptStream(&out, strings.NewReader("hello"), EncryptStreamOptions{Recipients: []StoredKey{never}}); err == nil || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("expected never-trust recipient rejection, got %v", err)
+	}
+
+	// Explicit override still works when requested
+	if err := EncryptStream(&out, strings.NewReader("hello"), EncryptStreamOptions{
+		Recipients:               []StoredKey{never},
+		AllowUntrustedRecipients: true,
+	}); err != nil {
+		t.Fatalf("expected AllowUntrustedRecipients override to succeed, got %v", err)
+	}
+
+	// Streaming detached sign/verify
+	prov := DefaultProvider()
+	var sigBuf bytes.Buffer
+	if err := prov.SignDetachedStream(&sigBuf, strings.NewReader("stream-sign-body"), kp, "pass"); err != nil {
+		t.Fatalf("SignDetachedStream failed: %v", err)
+	}
+	sigs, err := prov.VerifyDetachedStream(strings.NewReader("stream-sign-body"), sigBuf.Bytes(), []StoredKey{kp})
+	if err != nil || len(sigs) != 1 || sigs[0].Valid == nil || !*sigs[0].Valid {
+		t.Fatalf("VerifyDetachedStream expected valid signature, err=%v sigs=%+v", err, sigs)
+	}
+}
+
+func BenchmarkEncryptAndDecryptStream1MB(b *testing.B) {
+	kp, err := GenerateKeyPair("Bench User", "bench@example.com", "", "ecc", 0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("A"), 1<<20)
+	var enc bytes.Buffer
+	if err := EncryptStream(&enc, bytes.NewReader(payload), EncryptStreamOptions{Recipients: []StoredKey{kp}}); err != nil {
+		b.Fatal(err)
+	}
+	cipherBytes := enc.Bytes()
+
+	b.Run("Encrypt1MB", func(b *testing.B) {
+		b.SetBytes(int64(len(payload)))
+		var out bytes.Buffer
+		for i := 0; i < b.N; i++ {
+			out.Reset()
+			if err := EncryptStream(&out, bytes.NewReader(payload), EncryptStreamOptions{Recipients: []StoredKey{kp}}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Decrypt1MB", func(b *testing.B) {
+		b.SetBytes(int64(len(payload)))
+		var out bytes.Buffer
+		for i := 0; i < b.N; i++ {
+			out.Reset()
+			if _, err := DecryptStream(&out, bytes.NewReader(cipherBytes), DecryptStreamOptions{Keyring: []StoredKey{kp}}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

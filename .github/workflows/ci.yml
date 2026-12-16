@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+env:
+  GO_LINUX_DEPS: gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout does not support SHA-256 git repositories; fetch the target SHA directly.
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
+      - name: Vet and race tests
+        run: go vet -tags wayland ./... && go test -race -short -count=1 -tags wayland ./...
+      - name: Fuzz smoke check
+        run: |
+          go test -tags wayland -fuzz=FuzzVaultEnvelopeJSONAndOpen -fuzztime=5s ./internal/vault
+          go test -tags wayland -fuzz=FuzzSanitizeZipEntryPath -fuzztime=5s ./internal/pgp
+          go test -tags wayland -fuzz=FuzzParseKeysAndInspect -fuzztime=5s ./internal/pgp
+          go test -tags wayland -fuzz=FuzzDecryptStreamBounded -fuzztime=5s ./internal/pgp
+          go test -tags wayland -fuzz=FuzzNormalizeShareLink -fuzztime=5s ./internal/cloud
+      - name: Static analysis & vulnerability scan
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          go run honnef.co/go/tools/cmd/staticcheck@latest -tags wayland ./...
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        run: |
+          git clone "https://github.com/$GITHUB_REPOSITORY.git" .
+          git checkout -q "$GITHUB_SHA"
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      # actions/checkout does not support SHA-256 git repositories; fetch the target SHA directly.
+      - name: Checkout
+        run: |
+          git init -q --object-format=sha256
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: go
+      - uses: github/codeql-action/autobuild@v3
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:go"

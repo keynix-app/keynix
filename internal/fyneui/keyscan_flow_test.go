@@ -48,27 +48,30 @@ func TestKeyScanAsksAgainAfterNotNow(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()
 
+	scanDone := make(chan struct{}, 8)
 	openSession := func(s *vault.Store) *AppUI {
 		w := a.NewWindow("Keynix")
 		w.Resize(fyne.NewSize(1280, 800))
 		th := &KeynixTheme{ForcedVariant: "light"}
 		ui := &AppUI{fyneApp: a, win: w, store: s, appTheme: th, fallbackLang: "en",
 			statusLabel: widget.NewLabel(""), activeNav: "keyring", viewMode: "list",
-			categoryFilter: "all", inspectorOpen: true}
+			categoryFilter: "all", inspectorOpen: true,
+			onKeyScanDone: func() { scanDone <- struct{}{} }}
 		ui.showMainWorkspace()
 		return ui
 	}
 	waitForButton := func(ui *AppUI, label string) *widget.Button {
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			if top := ui.win.Canvas().Overlays().Top(); top != nil {
-				for _, o := range test.LaidOutObjects(top) {
-					if b, ok := o.(*widget.Button); ok && b.Text == label {
-						return b
-					}
+		select {
+		case <-scanDone:
+		case <-time.After(10 * time.Second):
+			return nil
+		}
+		if top := ui.win.Canvas().Overlays().Top(); top != nil {
+			for _, o := range test.LaidOutObjects(top) {
+				if b, ok := o.(*widget.Button); ok && b.Text == label {
+					return b
 				}
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
 		return nil
 	}

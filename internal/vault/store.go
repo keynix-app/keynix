@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -34,9 +35,13 @@ const MinPasswordLen = 16
 // DefaultAutoLockMinutes is used when a vault has no auto-lock setting yet.
 const DefaultAutoLockMinutes = 10
 
+// MaxVaultBytes caps vault envelope reads to protect against malformed or symlinked files.
+const MaxVaultBytes int64 = 64 << 20
+
 var (
 	ErrHardwareRequired       = errors.New("FIDO2 hardware security key touch required")
 	ErrPasswordTooShort       = fmt.Errorf("master password must be at least %d characters", MinPasswordLen)
+	ErrPasswordTooWeak        = errors.New("master password is too repetitive or weak")
 	ErrIncorrectPassword      = errors.New("incorrect master password or hardware key mismatch")
 	ErrIncorrectRecoveryKey   = errors.New("incorrect recovery key")
 	ErrNoRecoverySlot         = errors.New("this vault does not have a recovery key slot")
@@ -49,11 +54,152 @@ var (
 	ErrInvalidEnrollment      = errors.New("invalid FIDO2 enrollment data")
 )
 
+// PasswordStrength summarizes estimated Master Password entropy and UI strength tier.
+type PasswordStrength struct {
+	Length      int
+	UniqueRunes int
+	EntropyBits int
+	Score       int     // 0=too short, 1=weak, 2=fair, 3=good, 4=strong
+	Ratio       float64 // 0.0..1.0 progress bar fill
+	LabelEN     string
+	LabelVI     string
+}
+
+var knownWeakPasswords = map[string]struct{}{
+	"1234567890123456": {},
+	"0123456789012345": {},
+	"password12345678": {},
+	"qwertyuiopasdfgh": {},
+	"abcdefghijklmnop": {},
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+func isWeakPasswordPattern(p string) bool {
+	seen := make(map[rune]struct{})
+	for _, r := range p {
+		seen[r] = struct{}{}
+	}
+	if len(seen) < 4 {
+		return true
+	}
+	_, common := knownWeakPasswords[asciiLower(p)]
+	return common
+}
+
 func checkPasswordLen(p string) error {
 	if utf8.RuneCountInString(p) < MinPasswordLen {
 		return ErrPasswordTooShort
 	}
+	if isWeakPasswordPattern(p) {
+		return ErrPasswordTooWeak
+	}
 	return nil
+}
+
+// EvaluatePasswordStrength estimates password entropy and maps it to a 0-4 tier.
+func EvaluatePasswordStrength(p string) PasswordStrength {
+	length := utf8.RuneCountInString(p)
+	if length == 0 {
+		return PasswordStrength{Score: 0, Ratio: 0, LabelEN: "Empty", LabelVI: "Trống"}
+	}
+	seen := make(map[rune]struct{})
+	var hasLower, hasUpper, hasDigit, hasSymbol, hasUnicode bool
+	for _, r := range p {
+		seen[r] = struct{}{}
+		switch {
+		case r >= 'a' && r <= 'z':
+			hasLower = true
+		case r >= 'A' && r <= 'Z':
+			hasUpper = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case r > 127:
+			hasUnicode = true
+		default:
+			hasSymbol = true
+		}
+	}
+	pool := 0
+	if hasLower {
+		pool += 26
+	}
+	if hasUpper {
+		pool += 26
+	}
+	if hasDigit {
+		pool += 10
+	}
+	if hasSymbol {
+		pool += 32
+	}
+	if hasUnicode {
+		pool += 64
+	}
+	if pool < 10 {
+		pool = 10
+	}
+
+	// Approximate bits/char via integer log2 + linear interpolation in [2^k, 2^(k+1)].
+	k := 0
+	pow := 1
+	for (pow << 1) <= pool {
+		pow <<= 1
+		k++
+	}
+	bitsPerChar := float64(k) + float64(pool-pow)/float64(pow)
+
+	// Cap effective length bonus when characters heavily repeat.
+	effectiveLen := length
+	if len(seen)*2 < length {
+		effectiveLen = len(seen) + (length-len(seen))/3
+	}
+	bits := int(float64(effectiveLen) * bitsPerChar)
+	if isWeakPasswordPattern(p) && bits > 28 {
+		bits = 28
+	}
+
+	out := PasswordStrength{
+		Length:      length,
+		UniqueRunes: len(seen),
+		EntropyBits: bits,
+	}
+	switch {
+	case length < MinPasswordLen:
+		out.Score = 0
+		out.Ratio = float64(length) / float64(MinPasswordLen) * 0.25
+		out.LabelEN = fmt.Sprintf("Too short (%d/%d chars)", length, MinPasswordLen)
+		out.LabelVI = fmt.Sprintf("Quá ngắn (%d/%d ký tự)", length, MinPasswordLen)
+	case isWeakPasswordPattern(p) || bits < 64:
+		out.Score = 1
+		out.Ratio = 0.30
+		out.LabelEN = fmt.Sprintf("Weak (~%d bits)", bits)
+		out.LabelVI = fmt.Sprintf("Yếu (~%d bits)", bits)
+	case bits < 84:
+		out.Score = 2
+		out.Ratio = 0.55
+		out.LabelEN = fmt.Sprintf("Fair (~%d bits)", bits)
+		out.LabelVI = fmt.Sprintf("Trung bình (~%d bits)", bits)
+	case bits < 110:
+		out.Score = 3
+		out.Ratio = 0.80
+		out.LabelEN = fmt.Sprintf("Good (~%d bits)", bits)
+		out.LabelVI = fmt.Sprintf("Tốt (~%d bits)", bits)
+	default:
+		out.Score = 4
+		out.Ratio = 1.0
+		out.LabelEN = fmt.Sprintf("Strong (~%d bits)", bits)
+		out.LabelVI = fmt.Sprintf("Mạnh (~%d bits)", bits)
+	}
+	return out
 }
 
 type MonitoredItem struct {
@@ -234,6 +380,36 @@ func (s *Store) Status() (initialized bool, unlocked bool) {
 	return err == nil, s.unlocked
 }
 
+func readVaultEnvelope(path string) (vaultEnvelope, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return vaultEnvelope{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return vaultEnvelope{}, ErrUnsupportedVault
+	}
+	if info.Size() > MaxVaultBytes {
+		return vaultEnvelope{}, ErrUnsupportedVault
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return vaultEnvelope{}, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, MaxVaultBytes+1))
+	if err != nil {
+		return vaultEnvelope{}, err
+	}
+	if int64(len(raw)) > MaxVaultBytes {
+		return vaultEnvelope{}, ErrUnsupportedVault
+	}
+	var env vaultEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return vaultEnvelope{}, err
+	}
+	return env, nil
+}
+
 // RequiresHardwareKey peeks at the vault header without unlocking to see if FIDO2 2FA is active.
 func (s *Store) RequiresHardwareKey() (enabled bool, label string, hasRecovery bool) {
 	s.mu.RLock()
@@ -246,12 +422,8 @@ func (s *Store) RequiresHardwareKey() (enabled bool, label string, hasRecovery b
 	}
 	s.mu.RUnlock()
 
-	raw, err := os.ReadFile(s.vaultPath)
+	env, err := readVaultEnvelope(s.vaultPath)
 	if err != nil {
-		return false, "", false
-	}
-	var env vaultEnvelope
-	if json.Unmarshal(raw, &env) != nil {
 		return false, "", false
 	}
 	if env.HardwareSlot != nil && env.HardwareSlot.CredentialID != "" {
@@ -260,7 +432,23 @@ func (s *Store) RequiresHardwareKey() (enabled bool, label string, hasRecovery b
 	return false, "", env.RecoverySlot != nil
 }
 
+func envelopeAAD(env vaultEnvelope) []byte {
+	hdr := vaultEnvelope{
+		Version:      env.Version,
+		KDF:          env.KDF,
+		PasswordSlot: env.PasswordSlot,
+		HardwareSlot: env.HardwareSlot,
+		RecoverySlot: env.RecoverySlot,
+	}
+	b, _ := json.Marshal(hdr)
+	return b
+}
+
 func sealAESGCM(key, plaintext []byte) (nonceB64, ctB64 string, err error) {
+	return sealAESGCMWithAAD(key, plaintext, nil)
+}
+
+func sealAESGCMWithAAD(key, plaintext, aad []byte) (nonceB64, ctB64 string, err error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", "", err
@@ -273,11 +461,15 @@ func sealAESGCM(key, plaintext []byte) (nonceB64, ctB64 string, err error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", "", err
 	}
-	ct := gcm.Seal(nil, nonce, plaintext, nil)
+	ct := gcm.Seal(nil, nonce, plaintext, aad)
 	return base64.StdEncoding.EncodeToString(nonce), base64.StdEncoding.EncodeToString(ct), nil
 }
 
 func openAESGCM(key []byte, nonceB64, ctB64 string) ([]byte, error) {
+	return openAESGCMWithAAD(key, nonceB64, ctB64, nil)
+}
+
+func openAESGCMWithAAD(key []byte, nonceB64, ctB64 string, aad []byte) ([]byte, error) {
 	nonce, err := base64.StdEncoding.DecodeString(nonceB64)
 	if err != nil {
 		return nil, err
@@ -294,7 +486,26 @@ func openAESGCM(key []byte, nonceB64, ctB64 string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, nonce, ct, nil)
+	if len(nonce) != gcm.NonceSize() {
+		return nil, ErrUnsupportedVault
+	}
+	return gcm.Open(nil, nonce, ct, aad)
+}
+
+// openVaultPayload decrypts the vault payload, returning legacyNoAAD=true when a
+// pre-AAD v2 vault fell back to nil AAD so Unlock can upgrade it automatically.
+func openVaultPayload(dek []byte, env vaultEnvelope) (plain []byte, legacyNoAAD bool, err error) {
+	aad := envelopeAAD(env)
+	if plain, err := openAESGCMWithAAD(dek, env.Nonce, env.Data, aad); err == nil {
+		return plain, false, nil
+	}
+	// Legacy v2 vaults created before envelope AAD was bound.
+	// Scheduled for removal in v3 once upgraded vaults are re-sealed with envelopeAAD.
+	plain, err = openAESGCMWithAAD(dek, env.Nonce, env.Data, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	return plain, true, nil
 }
 
 func wrapDEKWithSecret(secret, dek []byte) (*keySlot, error) {
@@ -320,7 +531,9 @@ func wrapDEKWithPasswordAndHW(password string, hwSecret, dek []byte) (*keySlot, 
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	pwKey := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	pwBytes := []byte(password)
+	defer zeroBytes(pwBytes)
+	pwKey := argon2.IDKey(pwBytes, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	defer zeroBytes(pwKey)
 
 	kek := pwKey
@@ -352,7 +565,9 @@ func unwrapDEK(slot *keySlot, password string, hwSecret []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	pwKey := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	pwBytes := []byte(password)
+	defer zeroBytes(pwBytes)
+	pwKey := argon2.IDKey(pwBytes, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	defer zeroBytes(pwKey)
 
 	kek := pwKey
@@ -417,12 +632,8 @@ func (s *Store) Unlock(masterPassword string) error {
 
 // UnlockWithHardware derives the FIDO2 hmac-secret from a connected security key and unlocks the vault.
 func (s *Store) UnlockWithHardware(masterPassword, pin, devicePath string) error {
-	raw, err := os.ReadFile(s.vaultPath)
+	env, err := readVaultEnvelope(s.vaultPath)
 	if err != nil {
-		return err
-	}
-	var env vaultEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
 		return err
 	}
 	if env.HardwareSlot == nil {
@@ -448,12 +659,8 @@ func (s *Store) UnlockWithHardware(masterPassword, pin, devicePath string) error
 func (s *Store) UnlockWithHardwareSecret(masterPassword string, hwSecret []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := os.ReadFile(s.vaultPath)
+	env, err := readVaultEnvelope(s.vaultPath)
 	if err != nil {
-		return err
-	}
-	var env vaultEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
 		return err
 	}
 
@@ -469,15 +676,24 @@ func (s *Store) UnlockWithHardwareSecret(masterPassword string, hwSecret []byte)
 		return ErrIncorrectPassword
 	}
 
-	plain, err := openAESGCM(dek, env.Nonce, env.Data)
+	plain, legacyNoAAD, err := openVaultPayload(dek, env)
 	if err != nil {
 		zeroBytes(dek)
 		return errors.New("failed to decrypt vault payload")
 	}
-	return s.finishUnlockLocked(plain, dek, pwSlot, env.HardwareSlot, env.RecoverySlot)
+	if err := s.finishUnlockLocked(plain, dek, pwSlot, env.HardwareSlot, env.RecoverySlot); err != nil {
+		return err
+	}
+	if legacyNoAAD {
+		// Re-seal immediately with envelopeAAD so legacy pre-AAD vaults are upgraded on first unlock.
+		appendHistoryLocked(&s.data, "vault-upgrade", "vault.enc", "success", "aad-bound")
+		return s.persistLocked()
+	}
+	return nil
 }
 
-// UnlockWithRecoveryKey recovers access when a FIDO2 device is lost, replaces master password, and clears FIDO2 binding.
+// UnlockWithRecoveryKey recovers access when a FIDO2 device is lost, replaces master password,
+// clears FIDO2 binding, invalidates the used one-time recovery slot, and rotates the DEK.
 func (s *Store) UnlockWithRecoveryKey(recoveryCode, newMasterPassword string) error {
 	if err := checkPasswordLen(newMasterPassword); err != nil {
 		return err
@@ -489,35 +705,40 @@ func (s *Store) UnlockWithRecoveryKey(recoveryCode, newMasterPassword string) er
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := os.ReadFile(s.vaultPath)
+	env, err := readVaultEnvelope(s.vaultPath)
 	if err != nil {
 		return err
 	}
-	var env vaultEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return err
-	}
-	if env.RecoverySlot == nil {
+	if env.Version != 2 || env.RecoverySlot == nil {
+		if env.Version != 2 {
+			return ErrUnsupportedVault
+		}
 		return ErrNoRecoverySlot
 	}
-	dek, err := unwrapDEK(env.RecoverySlot, norm, nil)
+	oldDek, err := unwrapDEK(env.RecoverySlot, norm, nil)
 	if err != nil {
 		return ErrIncorrectRecoveryKey
 	}
-	plain, err := openAESGCM(dek, env.Nonce, env.Data)
+	plain, _, err := openVaultPayload(oldDek, env)
+	zeroBytes(oldDek)
 	if err != nil {
-		zeroBytes(dek)
 		return err
 	}
-	newPwSlot, err := wrapDEKWithPasswordAndHW(newMasterPassword, nil, dek)
+	newDek := make([]byte, argonKeyLen)
+	if _, err := rand.Read(newDek); err != nil {
+		zeroBytes(plain)
+		return err
+	}
+	newPwSlot, err := wrapDEKWithPasswordAndHW(newMasterPassword, nil, newDek)
 	if err != nil {
 		zeroBytes(plain)
-		zeroBytes(dek)
+		zeroBytes(newDek)
 		return err
 	}
-	if err := s.finishUnlockLocked(plain, dek, newPwSlot, nil, env.RecoverySlot); err != nil {
+	if err := s.finishUnlockLocked(plain, newDek, newPwSlot, nil, nil); err != nil {
 		return err
 	}
+	appendHistoryLocked(&s.data, "recover", "vault", "success", "dek-rotated")
 	return s.persistLocked()
 }
 
@@ -615,12 +836,14 @@ func (s *Store) EnableHardware2FA(masterPassword string, enrolled *hwkey.Enrolle
 		return "", err
 	}
 	normRec, _ := hwkey.NormalizeRecoveryKey(recCode)
+	normRecBytes := []byte(normRec)
+	defer zeroBytes(normRecBytes)
 
 	newPwSlot, err := wrapDEKWithPasswordAndHW(masterPassword, enrolled.Secret, s.dek)
 	if err != nil {
 		return "", err
 	}
-	newRecSlot, err := wrapDEKWithSecret([]byte(normRec), s.dek)
+	newRecSlot, err := wrapDEKWithSecret(normRecBytes, s.dek)
 	if err != nil {
 		return "", err
 	}
@@ -633,6 +856,7 @@ func (s *Store) EnableHardware2FA(masterPassword string, enrolled *hwkey.Enrolle
 		CredentialID: base64.StdEncoding.EncodeToString(enrolled.CredentialID),
 		HWSalt:       base64.StdEncoding.EncodeToString(enrolled.Salt),
 	}
+	appendHistoryLocked(&s.data, "2fa-enable", enrolled.Label, "success", enrolled.RPID)
 	if err := s.persistLocked(); err != nil {
 		return "", err
 	}
@@ -667,6 +891,7 @@ func (s *Store) DisableHardware2FAWithSecret(currentPassword string, hwSecret []
 	s.pwSlot = newPwSlot
 	s.hwSlot = nil
 	s.recSlot = nil
+	appendHistoryLocked(&s.data, "2fa-disable", "fido2", "success", "")
 	return s.persistLocked()
 }
 
@@ -688,6 +913,7 @@ func (s *Store) ChangeMasterPassword(currentPassword, newPassword string) error 
 		return err
 	}
 	s.pwSlot = newPwSlot
+	appendHistoryLocked(&s.data, "password-change", "vault", "success", "")
 	return s.persistLocked()
 }
 
@@ -762,19 +988,19 @@ func (s *Store) persistLocked() error {
 	}
 	defer zeroBytes(plain)
 
-	nonceB64, ctB64, err := sealAESGCM(s.dek, plain)
-	if err != nil {
-		return err
-	}
 	env := vaultEnvelope{
 		Version:      2,
 		KDF:          "argon2id",
 		PasswordSlot: s.pwSlot,
 		HardwareSlot: s.hwSlot,
 		RecoverySlot: s.recSlot,
-		Nonce:        nonceB64,
-		Data:         ctB64,
 	}
+	nonceB64, ctB64, err := sealAESGCMWithAAD(s.dek, plain, envelopeAAD(env))
+	if err != nil {
+		return err
+	}
+	env.Nonce = nonceB64
+	env.Data = ctB64
 	out, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return err
@@ -788,7 +1014,38 @@ func (s *Store) Snapshot() (VaultData, error) {
 	if !s.unlocked {
 		return VaultData{}, ErrVaultLocked
 	}
-	return s.data, nil
+	out := s.data
+	if len(s.data.Keyring) > 0 {
+		out.Keyring = make([]pgp.StoredKey, len(s.data.Keyring))
+		for i, k := range s.data.Keyring {
+			out.Keyring[i] = k
+			if len(k.UserIDs) > 0 {
+				out.Keyring[i].UserIDs = append([]string(nil), k.UserIDs...)
+			}
+			if len(k.Tags) > 0 {
+				out.Keyring[i].Tags = append([]string(nil), k.Tags...)
+			}
+		}
+	}
+	if len(s.data.Monitored) > 0 {
+		out.Monitored = make([]MonitoredItem, len(s.data.Monitored))
+		for i, m := range s.data.Monitored {
+			out.Monitored[i] = m
+			if len(m.RecipientKeyIDs) > 0 {
+				out.Monitored[i].RecipientKeyIDs = append([]string(nil), m.RecipientKeyIDs...)
+			}
+			if len(m.RecipientLabels) > 0 {
+				out.Monitored[i].RecipientLabels = append([]string(nil), m.RecipientLabels...)
+			}
+		}
+	}
+	if len(s.data.History) > 0 {
+		out.History = append([]HistoryEntry(nil), s.data.History...)
+	}
+	if len(s.data.Settings.DismissedHints) > 0 {
+		out.Settings.DismissedHints = append([]string(nil), s.data.Settings.DismissedHints...)
+	}
+	return out, nil
 }
 
 func (s *Store) Update(fn func(d *VaultData) error) error {
@@ -826,8 +1083,8 @@ func (s *Store) UpsertKeys(incoming []pgp.StoredKey) error {
 		}
 		for _, k := range incoming {
 			if idx, ok := index[k.ID]; ok {
-				if d.Keyring[idx].Kind == "public" && k.Kind == "keypair" {
-					prev := d.Keyring[idx]
+				prev := d.Keyring[idx]
+				if prev.Kind == "public" && k.Kind == "keypair" {
 					if k.Alias == "" {
 						k.Alias = prev.Alias
 					}
@@ -841,7 +1098,15 @@ func (s *Store) UpsertKeys(incoming []pgp.StoredKey) error {
 					if k.Notes == "" {
 						k.Notes = prev.Notes
 					}
+					if prev.Revoked && !k.Revoked {
+						k.Revoked = true
+						k.PublicKeyArmored = prev.PublicKeyArmored
+					}
 					d.Keyring[idx] = k
+				} else if k.Revoked && !prev.Revoked {
+					prev.Revoked = true
+					prev.PublicKeyArmored = k.PublicKeyArmored
+					d.Keyring[idx] = prev
 				}
 			} else {
 				index[k.ID] = len(d.Keyring)
@@ -852,22 +1117,26 @@ func (s *Store) UpsertKeys(incoming []pgp.StoredKey) error {
 	})
 }
 
+func appendHistoryLocked(d *VaultData, action, target, status, details string) {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	entry := HistoryEntry{
+		ID:        base64.RawURLEncoding.EncodeToString(b),
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Action:    action,
+		Target:    target,
+		Status:    status,
+		Details:   details,
+	}
+	d.History = append([]HistoryEntry{entry}, d.History...)
+	if len(d.History) > 200 {
+		d.History = d.History[:200]
+	}
+}
+
 func (s *Store) AddHistory(action, target, status, details string) {
 	_ = s.Update(func(d *VaultData) error {
-		b := make([]byte, 8)
-		_, _ = rand.Read(b)
-		entry := HistoryEntry{
-			ID:        base64.RawURLEncoding.EncodeToString(b),
-			Timestamp: time.Now().UTC().Format(time.RFC3339),
-			Action:    action,
-			Target:    target,
-			Status:    status,
-			Details:   details,
-		}
-		d.History = append([]HistoryEntry{entry}, d.History...)
-		if len(d.History) > 200 {
-			d.History = d.History[:200]
-		}
+		appendHistoryLocked(d, action, target, status, details)
 		return nil
 	})
 }

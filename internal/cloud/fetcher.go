@@ -327,7 +327,7 @@ func LookupKeyserver(ctx context.Context, query string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Accept", "application/pgp-keys")
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := newCloudHTTPClient(20 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -353,7 +353,7 @@ func UploadKeyserver(ctx context.Context, keytext string) (map[string]any, error
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := newCloudHTTPClient(20 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

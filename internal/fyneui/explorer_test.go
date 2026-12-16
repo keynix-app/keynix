@@ -85,6 +85,15 @@ func walkCanvasObjects(root fyne.CanvasObject, visit func(fyne.CanvasObject)) {
 		}
 	case *container.Scroll:
 		walkCanvasObjects(c.Content, visit)
+	case *container.AppTabs:
+		for _, item := range c.Items {
+			walkCanvasObjects(item.Content, visit)
+		}
+	case *container.Split:
+		walkCanvasObjects(c.Leading, visit)
+		walkCanvasObjects(c.Trailing, visit)
+	case *widget.Card:
+		walkCanvasObjects(c.Content, visit)
 	case *widget.PopUp:
 		walkCanvasObjects(c.Content, visit)
 	case *widget.Form:
@@ -93,6 +102,20 @@ func walkCanvasObjects(root fyne.CanvasObject, visit func(fyne.CanvasObject)) {
 		}
 	case *tapActionBox:
 		walkCanvasObjects(c.content, visit)
+	default:
+		if w, ok := root.(fyne.Widget); ok {
+			switch root.(type) {
+			case *widget.Entry, *widget.Button, *widget.Label, *widget.Check, *widget.Select, *widget.RadioGroup, *widget.CheckGroup, *widget.ProgressBar, *widget.Separator:
+			default:
+				if r := test.WidgetRenderer(w); r != nil {
+					for _, obj := range r.Objects() {
+						if obj != root {
+							walkCanvasObjects(obj, visit)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

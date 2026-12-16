@@ -20,3 +20,6 @@ coverage.*
 
 # design references (third-party, not part of the source)
 *.pdf
+
+# Internal audit & remediation notes (keep local only)
+/docs/audit/

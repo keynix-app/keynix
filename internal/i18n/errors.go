@@ -40,6 +40,9 @@ var viErrors = []struct{ en, vi string }{
 	{"symmetric passphrase required", "Cần passphrase đối xứng"},
 	{"select at least one recipient or symmetric passphrase", "Chọn ít nhất một người nhận hoặc nhập passphrase đối xứng"},
 	{"no PGP keys found in input", "Không tìm thấy khóa PGP trong dữ liệu"},
+	{"no valid revocation certificate matching this key", "Không tìm thấy chứng chỉ thu hồi hợp lệ cho khóa này"},
+	{"private key is required to create a revocation certificate", "Cần khóa riêng (Private Key) để tạo chứng chỉ thu hồi"},
+	{"OAuth access token expired — please reconnect", "Token OAuth đã hết hạn — vui lòng kết nối lại"},
 	{"invalid PGP clearsigned message", "Văn bản ký cleartext không hợp lệ"},
 	{"name is required", "Cần nhập họ tên"},
 	// cloud
@@ -65,11 +68,18 @@ var viErrors = []struct{ en, vi string }{
 	{"for safety, local companion access is restricted to your home directory", "Để an toàn, chỉ được truy cập trong thư mục home"},
 	{"symbolic links cannot be shredded", "Không thể hủy liên kết tượng trưng (symlink)"},
 	{"target is not a regular file", "Đích không phải là file thường"},
+	{"folder contains no regular files to encrypt", "Thư mục không có tệp thường nào để mã hóa"},
+	{"no input paths specified", "Chưa chọn tệp đầu vào"},
 	{"too many redirects", "Quá nhiều chuyển hướng HTTP"},
 	{"too many files with the same name", "Quá nhiều file trùng tên"},
+	{"master password is too repetitive or weak", "Mật khẩu chính quá yếu hoặc lặp ký tự quá nhiều"},
 }
 
 var minLenRe = regexp.MustCompile(`master password must be at least (\d+) characters`)
+var maxLimitRe = regexp.MustCompile(`file exceeds maximum size limit \((\d+) MB\)`)
+var recRevokedRe = regexp.MustCompile(`recipient key ([0-9A-Fa-f]+) is revoked`)
+var recExpiredRe = regexp.MustCompile(`recipient key ([0-9A-Fa-f]+) is expired`)
+var recUntrustedRe = regexp.MustCompile(`recipient key ([0-9A-Fa-f]+) is marked as untrusted \(never\)`)
 
 // LocalizeError returns err's message in the given language. Unknown errors are
 // returned unchanged so no detail is lost.
@@ -83,6 +93,18 @@ func LocalizeError(err error, lang string) string {
 	}
 	if m := minLenRe.FindStringSubmatch(msg); m != nil {
 		return "Mật khẩu chính phải có ít nhất " + m[1] + " ký tự"
+	}
+	if m := maxLimitRe.FindStringSubmatch(msg); m != nil {
+		return "Kích thước tệp vượt quá giới hạn " + m[1] + " MB"
+	}
+	if m := recRevokedRe.FindStringSubmatch(msg); m != nil {
+		return "Khóa người nhận " + m[1] + " đã bị thu hồi — không thể mã hóa"
+	}
+	if m := recExpiredRe.FindStringSubmatch(msg); m != nil {
+		return "Khóa người nhận " + m[1] + " đã hết hạn — không thể mã hóa"
+	}
+	if m := recUntrustedRe.FindStringSubmatch(msg); m != nil {
+		return "Khóa người nhận " + m[1] + " bị đánh dấu Không tin cậy (never)"
 	}
 	for _, e := range viErrors {
 		if strings.Contains(msg, e.en) {

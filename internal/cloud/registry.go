@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"errors"
+	"io"
 	"sort"
 	"sync"
 )
@@ -40,6 +41,14 @@ type StorageBackend interface {
 	Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error)
 }
 
+// StreamingStorageBackend is an optional extension of StorageBackend that streams uploads
+// and downloads directly without buffering the entire payload in memory.
+type StreamingStorageBackend interface {
+	StorageBackend
+	UploadStream(ctx context.Context, auth BackendAuth, filename string, r io.Reader, size int64, targetFolder, existingID string) (string, error)
+	DownloadStream(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (io.ReadCloser, error)
+}
+
 var (
 	backendsMu sync.RWMutex
 	backends   = map[string]StorageBackend{}
@@ -64,8 +73,11 @@ func RegisterBackend(b StorageBackend) {
 	backends[id] = b
 }
 
-// GetBackend returns a registered storage backend by ID.
+// GetBackend returns a registered storage backend by ID (supporting legacy "google-drive" alias for "google").
 func GetBackend(id string) (StorageBackend, bool) {
+	if id == "google-drive" {
+		id = "google"
+	}
 	backendsMu.RLock()
 	defer backendsMu.RUnlock()
 	b, ok := backends[id]
@@ -116,8 +128,16 @@ func (g *googleDriveBackend) Download(ctx context.Context, auth BackendAuth, ent
 	return DownloadGoogleDriveFile(ctx, auth.AccessToken, entry.ID)
 }
 
+func (g *googleDriveBackend) DownloadStream(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (io.ReadCloser, error) {
+	return DownloadGoogleDriveStream(ctx, auth.AccessToken, entry.ID)
+}
+
 func (g *googleDriveBackend) Upload(ctx context.Context, auth BackendAuth, filename string, data []byte, targetFolder, existingID string) (string, error) {
 	return UploadGoogleDriveFile(ctx, auth.AccessToken, filename, data, targetFolder, existingID)
+}
+
+func (g *googleDriveBackend) UploadStream(ctx context.Context, auth BackendAuth, filename string, r io.Reader, _ int64, targetFolder, existingID string) (string, error) {
+	return UploadGoogleDriveStream(ctx, auth.AccessToken, filename, r, targetFolder, existingID)
 }
 
 func (g *googleDriveBackend) Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error) {
@@ -150,12 +170,24 @@ func (d *dropboxBackend) Download(ctx context.Context, auth BackendAuth, entry C
 	return DownloadDropboxFile(ctx, auth.AccessToken, entry.Path)
 }
 
+func (d *dropboxBackend) DownloadStream(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (io.ReadCloser, error) {
+	return DownloadDropboxStream(ctx, auth.AccessToken, entry.Path)
+}
+
 func (d *dropboxBackend) Upload(ctx context.Context, auth BackendAuth, filename string, data []byte, targetFolder, existingID string) (string, error) {
 	targetPath := "/" + filename
 	if targetFolder != "" && targetFolder != "/" {
 		targetPath = targetFolder + "/" + filename
 	}
 	return UploadDropboxFile(ctx, auth.AccessToken, targetPath, data)
+}
+
+func (d *dropboxBackend) UploadStream(ctx context.Context, auth BackendAuth, filename string, r io.Reader, size int64, targetFolder, _ string) (string, error) {
+	targetPath := "/" + filename
+	if targetFolder != "" && targetFolder != "/" {
+		targetPath = targetFolder + "/" + filename
+	}
+	return UploadDropboxStream(ctx, auth.AccessToken, targetPath, r, size)
 }
 
 func (d *dropboxBackend) Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error) {

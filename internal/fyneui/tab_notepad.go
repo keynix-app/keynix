@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/pgp"
 )
 
@@ -45,12 +47,15 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 		}
 		keyIDByLabel = map[string]string{}
 		var recOpts, signOpts []string
+		vi := ui.lang() == "vi"
 		for _, k := range snap.Keyring {
-			lbl := keyLabelWithID(k)
-			keyIDByLabel[lbl] = k.ID
-			recOpts = append(recOpts, lbl)
+			recLbl := recipientOptionLabel(k, vi)
+			keyIDByLabel[recLbl] = k.ID
+			recOpts = append(recOpts, recLbl)
 			if k.Kind == "keypair" {
-				signOpts = append(signOpts, lbl)
+				signLbl := keyLabelWithID(k)
+				keyIDByLabel[signLbl] = k.ID
+				signOpts = append(signOpts, signLbl)
 			}
 		}
 		recipientChecks.Options = recOpts
@@ -75,13 +80,9 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 		if raw == "" {
 			return
 		}
-		snap, err := ui.store.Snapshot()
-		if err != nil {
-			ui.showErr(err)
-			return
-		}
+		appSvc := app.NewService(ui.store, nil)
 		if strings.Contains(raw, "-----BEGIN PGP SIGNED MESSAGE-----") {
-			plain, sigs, err := pgp.VerifyCleartext(raw, snap.Keyring)
+			plain, sigs, err := appSvc.VerifyCleartext(raw, true)
 			if err != nil {
 				ui.showErr(err)
 				return
@@ -93,13 +94,12 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 				msgs = append(msgs, ui.sigStatus(valid, s.SignerName, s.KeyID, s.Error))
 			}
 			banner.SetText(strings.Join(msgs, " • "))
-			ui.store.AddHistory("verify", "Notepad", "success", "")
 			ui.refreshAll()
 			return
 		}
 
 		ui.resolveDecryptPassphrases([]byte(raw), func(passMap map[string]string, symPass string) {
-			out, err := pgp.DecryptBytes([]byte(raw), snap.Keyring, passMap, symPass)
+			out, err := appSvc.DecryptBytes([]byte(raw), passMap, symPass, "decrypt-text", "Notepad", "")
 			if err != nil {
 				ui.showErr(err)
 				return
@@ -114,7 +114,6 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 				status += " | " + ui.sigStatus(s.Valid != nil && *s.Valid, s.SignerName, s.KeyID, s.Error)
 			}
 			banner.SetText(status)
-			ui.store.AddHistory("decrypt-text", "Notepad", "success", "")
 			ui.refreshAll()
 		})
 	}
@@ -153,15 +152,15 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 		}
 
 		doIt := func(signPass string) {
+			appSvc := app.NewService(ui.store, nil)
 			if !encryptCheck.Checked && signer != nil {
-				signed, err := pgp.SignCleartext(txt, *signer, signPass)
+				signed, err := appSvc.SignCleartext(txt, *signer, signPass, true)
 				if err != nil {
 					ui.showErr(err)
 					return
 				}
 				editor.SetText(signed)
 				banner.SetText(ui.tr("Đã ký văn bản (Clearsign).", "Signed text (Clearsign)."))
-				ui.store.AddHistory("sign", "Notepad", "success", signer.ID)
 				ui.refreshAll()
 				return
 			}
@@ -180,11 +179,11 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 					wanted[keyIDByLabel[lbl]] = true
 				}
 				if encryptForMeCheck.Checked {
-					if signer != nil {
+					if signer != nil && pgp.ValidateRecipientKey(*signer, time.Now()) == nil {
 						wanted[signer.ID] = true
 					} else {
 						for _, k := range snap.Keyring {
-							if k.Kind == "keypair" {
+							if k.Kind == "keypair" && pgp.ValidateRecipientKey(k, time.Now()) == nil {
 								wanted[k.ID] = true
 								break
 							}
@@ -193,19 +192,22 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 				}
 				for _, k := range snap.Keyring {
 					if wanted[k.ID] {
+						if vErr := pgp.ValidateRecipientKey(k, time.Now()); vErr != nil {
+							ui.showErr(vErr)
+							return
+						}
 						recs = append(recs, k)
 					}
 				}
 			}
 
-			out, err := pgp.EncryptBytes([]byte(txt), "notepad.txt", recs, sym, signer, signPass, true, true)
+			out, err := appSvc.EncryptText(txt, recs, sym, signer, signPass, true)
 			if err != nil {
 				ui.showErr(err)
 				return
 			}
 			editor.SetText(string(out))
 			banner.SetText(ui.tr("Đã mã hóa Notepad thành công.", "Notepad encrypted successfully."))
-			ui.store.AddHistory("encrypt-text", "Notepad", "success", "")
 			ui.refreshAll()
 		}
 
@@ -238,9 +240,11 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 			idSet[id] = true
 		}
 		var nextSel []string
-		for lbl, id := range keyIDByLabel {
-			if idSet[id] {
-				nextSel = append(nextSel, lbl)
+		vi := ui.lang() == "vi"
+		now := time.Now()
+		for _, k := range snap.Keyring {
+			if idSet[k.ID] && pgp.ValidateRecipientKey(k, now) == nil {
+				nextSel = append(nextSel, recipientOptionLabel(k, vi))
 			}
 		}
 		recipientChecks.SetSelected(nextSel)

@@ -4,6 +4,7 @@ import (
 	"github.com/keynix-app/keynix/internal/fsutil"
 
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"crypto"
 	"crypto/sha256"
@@ -77,6 +78,7 @@ type SignatureInfo struct {
 type DecryptOutcome struct {
 	Data             []byte          `json:"data,omitempty"`
 	Plaintext        string          `json:"plaintext,omitempty"`
+	DecryptedSize    int64           `json:"decryptedSize,omitempty"`
 	OriginalFilename string          `json:"originalFilename,omitempty"`
 	RecipientKeyIDs  []string        `json:"recipientKeyIds"`
 	UsedKeyID        string          `json:"usedKeyId,omitempty"`
@@ -263,6 +265,7 @@ func GenerateKeyPair(name, email, passphrase, algorithm string, expirationDays i
 
 	if passphrase != "" {
 		passBytes := []byte(passphrase)
+		defer clear(passBytes)
 		if err := entity.PrivateKey.Encrypt(passBytes); err != nil {
 			return StoredKey{}, err
 		}
@@ -292,6 +295,7 @@ func LoadEntityFromStoredKey(sk StoredKey, preferPrivate bool) (*openpgp.Entity,
 
 func DecryptEntity(e *openpgp.Entity, passphrase string) error {
 	pass := []byte(passphrase)
+	defer clear(pass)
 	if e.PrivateKey != nil && e.PrivateKey.Encrypted {
 		if err := e.PrivateKey.Decrypt(pass); err != nil {
 			return errors.New("incorrect passphrase for private key")
@@ -307,6 +311,16 @@ func DecryptEntity(e *openpgp.Entity, passphrase string) error {
 	return nil
 }
 
+func preserveKeyMetadata(dst *StoredKey, src StoredKey) {
+	dst.Alias = src.Alias
+	dst.Tags = append([]string(nil), src.Tags...)
+	dst.OwnerTrust = src.OwnerTrust
+	dst.Favorite = src.Favorite
+	dst.ExportedPrivateBackup = src.ExportedPrivateBackup
+	dst.Notes = src.Notes
+	dst.ImportedAt = src.ImportedAt
+}
+
 func ChangePassphrase(sk StoredKey, oldPass, newPass string) (StoredKey, error) {
 	e, err := LoadEntityFromStoredKey(sk, true)
 	if err != nil {
@@ -317,6 +331,7 @@ func ChangePassphrase(sk StoredKey, oldPass, newPass string) (StoredKey, error) 
 	}
 	if newPass != "" {
 		pass := []byte(newPass)
+		defer clear(pass)
 		if e.PrivateKey != nil {
 			if err := e.PrivateKey.Encrypt(pass); err != nil {
 				return StoredKey{}, err
@@ -334,13 +349,121 @@ func ChangePassphrase(sk StoredKey, oldPass, newPass string) (StoredKey, error) 
 	if err != nil {
 		return StoredKey{}, err
 	}
-	updated.Alias = sk.Alias
-	updated.Tags = append([]string(nil), sk.Tags...)
-	updated.OwnerTrust = sk.OwnerTrust
-	updated.Favorite = sk.Favorite
-	updated.ExportedPrivateBackup = sk.ExportedPrivateBackup
-	updated.Notes = sk.Notes
-	updated.ImportedAt = sk.ImportedAt
+	preserveKeyMetadata(&updated, sk)
+	return updated, nil
+}
+
+// GenerateRevocationCertificate creates a standalone RFC 4880 key revocation certificate
+// and returns the revoked StoredKey snapshot alongside the armored certificate block.
+func GenerateRevocationCertificate(sk StoredKey, passphrase string, reason packet.ReasonForRevocation, reasonText string) (StoredKey, string, error) {
+	if sk.Kind != "keypair" || sk.PrivateKeyArmored == "" {
+		return StoredKey{}, "", errors.New("private key is required to create a revocation certificate")
+	}
+	e, err := LoadEntityFromStoredKey(sk, true)
+	if err != nil {
+		return StoredKey{}, "", err
+	}
+	if err := DecryptEntity(e, passphrase); err != nil {
+		return StoredKey{}, "", err
+	}
+	cfg := &packet.Config{DefaultHash: crypto.SHA256}
+	if err := e.RevokeKey(reason, strings.TrimSpace(reasonText), cfg); err != nil {
+		return StoredKey{}, "", err
+	}
+	if len(e.Revocations) == 0 {
+		return StoredKey{}, "", errors.New("failed to generate revocation signature")
+	}
+	revSig := e.Revocations[len(e.Revocations)-1]
+
+	var certBuf bytes.Buffer
+	aw, err := armor.Encode(&certBuf, openpgp.PublicKeyType, map[string]string{
+		"Comment": "Keynix Revocation Certificate",
+	})
+	if err != nil {
+		return StoredKey{}, "", err
+	}
+	if err := revSig.Serialize(aw); err != nil {
+		_ = aw.Close()
+		return StoredKey{}, "", err
+	}
+	if err := aw.Close(); err != nil {
+		return StoredKey{}, "", err
+	}
+
+	var pubBuf bytes.Buffer
+	pubW, err := armor.Encode(&pubBuf, openpgp.PublicKeyType, nil)
+	if err != nil {
+		return StoredKey{}, "", err
+	}
+	if err := e.Serialize(pubW); err != nil {
+		_ = pubW.Close()
+		return StoredKey{}, "", err
+	}
+	if err := pubW.Close(); err != nil {
+		return StoredKey{}, "", err
+	}
+
+	updated := sk
+	updated.PublicKeyArmored = pubBuf.String()
+	updated.Revoked = true
+	return updated, certBuf.String(), nil
+}
+
+// ApplyRevocationCertificate verifies and applies a standalone revocation signature or
+// revoked public key block onto sk, returning the updated revoked StoredKey.
+func ApplyRevocationCertificate(sk StoredKey, certBytes []byte) (StoredKey, error) {
+	targetEnt, err := LoadEntityFromStoredKey(sk, false)
+	if err != nil {
+		return StoredKey{}, err
+	}
+
+	var rawPackets io.Reader = bytes.NewReader(certBytes)
+	trimmed := bytes.TrimSpace(certBytes)
+	if bytes.Contains(trimmed, []byte("-----BEGIN PGP ")) {
+		block, aErr := armor.Decode(bytes.NewReader(trimmed))
+		if aErr != nil {
+			return StoredKey{}, aErr
+		}
+		rawPackets = block.Body
+	}
+
+	pr := packet.NewReader(rawPackets)
+	applied := 0
+	for {
+		pkt, pErr := pr.Next()
+		if pErr == io.EOF {
+			break
+		}
+		if pErr != nil {
+			return StoredKey{}, pErr
+		}
+		if sig, ok := pkt.(*packet.Signature); ok && sig.SigType == packet.SigTypeKeyRevocation {
+			if err := targetEnt.PrimaryKey.VerifyRevocationSignature(sig); err == nil {
+				targetEnt.Revocations = append(targetEnt.Revocations, sig)
+				applied++
+			}
+		}
+	}
+	if applied == 0 {
+		return StoredKey{}, errors.New("no valid revocation certificate matching this key")
+	}
+
+	var pubBuf bytes.Buffer
+	pubW, err := armor.Encode(&pubBuf, openpgp.PublicKeyType, nil)
+	if err != nil {
+		return StoredKey{}, err
+	}
+	if err := targetEnt.Serialize(pubW); err != nil {
+		_ = pubW.Close()
+		return StoredKey{}, err
+	}
+	if err := pubW.Close(); err != nil {
+		return StoredKey{}, err
+	}
+
+	updated := sk
+	updated.PublicKeyArmored = pubBuf.String()
+	updated.Revoked = true
 	return updated, nil
 }
 
@@ -497,91 +620,147 @@ func EncryptBytesWithProgress(
 	compress bool,
 	onProgress func(written, total int64),
 ) ([]byte, error) {
-	if len(recipients) == 0 && symmetricPassphrase == "" {
-		return nil, errors.New("select at least one recipient or symmetric passphrase")
+	var out bytes.Buffer
+	err := EncryptStream(&out, bytes.NewReader(data), EncryptStreamOptions{
+		Filename:            filename,
+		TotalSize:           int64(len(data)),
+		Recipients:          recipients,
+		SymmetricPassphrase: symmetricPassphrase,
+		SigningKey:          signingKey,
+		SigningPassphrase:   signingPass,
+		UseArmor:            useArmor,
+		Compress:            compress,
+		OnProgress:          onProgress,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// ValidateRecipientKey checks whether a recipient key is safe to encrypt to
+// (not revoked, not expired, and not explicitly marked as "never" trusted).
+func ValidateRecipientKey(k StoredKey, now time.Time) error {
+	if k.Revoked {
+		return fmt.Errorf("recipient key %s is revoked", k.ID)
+	}
+	if strings.EqualFold(strings.TrimSpace(k.OwnerTrust), "never") {
+		return fmt.Errorf("recipient key %s is marked as untrusted (never)", k.ID)
+	}
+	if k.ExpiresAt != nil && strings.TrimSpace(*k.ExpiresAt) != "" {
+		if exp, err := time.Parse(time.RFC3339, strings.TrimSpace(*k.ExpiresAt)); err == nil && now.After(exp) {
+			return fmt.Errorf("recipient key %s is expired", k.ID)
+		}
+	}
+	return nil
+}
+
+// EncryptStream encrypts src directly into dst with optional ASCII armor, Zlib compression,
+// and signing without loading the entire plaintext or ciphertext into memory.
+func EncryptStream(dst io.Writer, src io.Reader, opts EncryptStreamOptions) error {
+	if len(opts.Recipients) == 0 && opts.SymmetricPassphrase == "" {
+		return errors.New("select at least one recipient or symmetric passphrase")
+	}
+	if !opts.AllowUntrustedRecipients {
+		now := time.Now()
+		for _, r := range opts.Recipients {
+			if err := ValidateRecipientKey(r, now); err != nil {
+				return err
+			}
+		}
 	}
 
 	cfg := &packet.Config{
 		DefaultHash:   crypto.SHA256,
 		DefaultCipher: packet.CipherAES256,
 	}
-	if compress {
+	if opts.Compress {
 		cfg.DefaultCompressionAlgo = packet.CompressionZLIB
 	}
 
-	var out bytes.Buffer
-	var target io.WriteCloser = nopWriteCloser{&out}
-	if useArmor {
-		aw, err := armor.Encode(&out, "PGP MESSAGE", nil)
+	var target io.WriteCloser = nopWriteCloser{dst}
+	if opts.UseArmor {
+		aw, err := armor.Encode(dst, "PGP MESSAGE", nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		target = aw
 	}
 
 	hints := &openpgp.FileHints{
-		FileName: fsutil.SanitizeFilename(filename, ""), // never leak local directories to recipients
+		FileName: fsutil.SanitizeFilename(opts.Filename, ""), // never leak local directories to recipients
 		IsBinary: true,
 		ModTime:  time.Now(),
 	}
 
 	var pt io.WriteCloser
 	var err error
-	if symmetricPassphrase != "" && len(recipients) == 0 {
-		pt, err = openpgp.SymmetricallyEncrypt(target, []byte(symmetricPassphrase), hints, cfg)
+	if opts.SymmetricPassphrase != "" && len(opts.Recipients) == 0 {
+		pt, err = openpgp.SymmetricallyEncrypt(target, []byte(opts.SymmetricPassphrase), hints, cfg)
 	} else {
 		var recEntities []*openpgp.Entity
-		for _, r := range recipients {
+		for _, r := range opts.Recipients {
 			ent, err := LoadEntityFromStoredKey(r, false)
 			if err != nil {
-				return nil, err
+				return err
+			}
+			if !opts.AllowUntrustedRecipients && len(ent.Revocations) > 0 {
+				return fmt.Errorf("recipient key %s is revoked", r.ID)
 			}
 			recEntities = append(recEntities, ent)
 		}
 		var signerEnt *openpgp.Entity
-		if signingKey != nil {
-			signerEnt, err = LoadEntityFromStoredKey(*signingKey, true)
+		if opts.SigningKey != nil {
+			signerEnt, err = LoadEntityFromStoredKey(*opts.SigningKey, true)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if err := DecryptEntity(signerEnt, signingPass); err != nil {
-				return nil, err
+			if err := DecryptEntity(signerEnt, opts.SigningPassphrase); err != nil {
+				return err
 			}
 		}
 		pt, err = openpgp.Encrypt(target, recEntities, signerEnt, hints, cfg)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	total := int64(len(data))
-	const chunkSize = 64 * 1024
+
+	buf := make([]byte, 64*1024)
 	var written int64
-	for offset := 0; offset < len(data); offset += chunkSize {
-		end := offset + chunkSize
-		if end > len(data) {
-			end = len(data)
+	for {
+		n, rErr := src.Read(buf)
+		if n > 0 {
+			wn, wErr := pt.Write(buf[:n])
+			written += int64(wn)
+			if wErr != nil {
+				return wErr
+			}
+			if opts.MaxInputBytes > 0 && written > opts.MaxInputBytes {
+				return errors.New("total input exceeds the 512 MB limit")
+			}
+			if opts.OnProgress != nil {
+				opts.OnProgress(written, opts.TotalSize)
+			}
 		}
-		n, wErr := pt.Write(data[offset:end])
-		written += int64(n)
-		if wErr != nil {
-			return nil, wErr
+		if rErr == io.EOF {
+			break
 		}
-		if onProgress != nil {
-			onProgress(written, total)
+		if rErr != nil {
+			return rErr
 		}
 	}
-	if len(data) == 0 && onProgress != nil {
-		onProgress(0, 0)
+	if written == 0 && opts.OnProgress != nil {
+		opts.OnProgress(0, opts.TotalSize)
 	}
 	if err := pt.Close(); err != nil {
-		return nil, err
+		return err
 	}
-	if useArmor {
+	if opts.UseArmor {
 		if err := target.Close(); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return out.Bytes(), nil
+	return nil
 }
 
 // MaxDecryptedSize caps the plaintext (after decompression) of one message so a
@@ -597,10 +776,32 @@ func DecryptBytes(
 	passphrasesByKeyID map[string]string,
 	symmetricPassphrase string,
 ) (DecryptOutcome, error) {
-	var bodyReader io.Reader = bytes.NewReader(rawInput)
-	trimmed := bytes.TrimSpace(rawInput)
-	if bytes.Contains(trimmed, []byte("-----BEGIN PGP MESSAGE-----")) {
-		block, err := armor.Decode(bytes.NewReader(trimmed))
+	var plain bytes.Buffer
+	out, err := DecryptStream(&plain, bytes.NewReader(rawInput), DecryptStreamOptions{
+		Keyring:             keyring,
+		PassphrasesByKeyID:  passphrasesByKeyID,
+		SymmetricPassphrase: symmetricPassphrase,
+		MaxOutputBytes:      MaxDecryptedSize,
+	})
+	if err != nil {
+		return DecryptOutcome{}, err
+	}
+	out.Data = plain.Bytes()
+	out.Plaintext = plain.String()
+	return out, nil
+}
+
+// DecryptStream decrypts an armored or binary OpenPGP message from src into dst,
+// enforcing MaxOutputBytes and verifying any embedded signatures once EOF is reached.
+func DecryptStream(dst io.Writer, src io.Reader, opts DecryptStreamOptions) (DecryptOutcome, error) {
+	br := bufio.NewReaderSize(src, 4096)
+	peek, pErr := br.Peek(4096)
+	if pErr != nil && !errors.Is(pErr, io.EOF) && !errors.Is(pErr, bufio.ErrBufferFull) {
+		return DecryptOutcome{}, pErr
+	}
+	var bodyReader io.Reader = br
+	if bytes.Contains(bytes.TrimSpace(peek), []byte("-----BEGIN PGP MESSAGE-----")) {
+		block, err := armor.Decode(br)
 		if err != nil {
 			return DecryptOutcome{}, err
 		}
@@ -609,7 +810,7 @@ func DecryptBytes(
 
 	var entityList openpgp.EntityList
 	keyMap := map[string]StoredKey{}
-	for _, k := range keyring {
+	for _, k := range opts.Keyring {
 		ent, err := LoadEntityFromStoredKey(k, k.Kind == "keypair")
 		if err != nil {
 			continue
@@ -626,23 +827,23 @@ func DecryptBytes(
 	triedSym := false
 	promptFn := func(keys []openpgp.Key, symmetric bool) ([]byte, error) {
 		if symmetric {
-			if triedSym || symmetricPassphrase == "" {
+			if triedSym || opts.SymmetricPassphrase == "" {
 				return nil, errors.New("symmetric passphrase required")
 			}
 			triedSym = true
 			usedSym = true
-			return []byte(symmetricPassphrase), nil
+			return []byte(opts.SymmetricPassphrase), nil
 		}
 		for _, k := range keys {
 			kid := strings.ToUpper(k.PublicKey.KeyIdString())
 			if stored, ok := keyMap[kid]; ok {
-				if pass, okP := passphrasesByKeyID[stored.ID]; okP {
+				if pass, okP := opts.PassphrasesByKeyID[stored.ID]; okP {
 					if err := k.PrivateKey.Decrypt([]byte(pass)); err == nil {
 						usedKeyID = stored.ID
 						return nil, nil
 					}
 				}
-				if pass, okP := passphrasesByKeyID[kid]; okP {
+				if pass, okP := opts.PassphrasesByKeyID[kid]; okP {
 					if err := k.PrivateKey.Decrypt([]byte(pass)); err == nil {
 						usedKeyID = stored.ID
 						return nil, nil
@@ -653,17 +854,38 @@ func DecryptBytes(
 		return nil, errors.New("passphrase required for private key")
 	}
 
-	maxSize := MaxDecryptedSize
+	maxSize := opts.MaxOutputBytes
+	if maxSize <= 0 {
+		maxSize = MaxDecryptedSize
+	}
 	md, err := openpgp.ReadMessage(bodyReader, entityList, promptFn, &packet.Config{MaxDecompressedMessageSize: &maxSize})
 	if err != nil {
 		return DecryptOutcome{}, err
 	}
-	plain, err := io.ReadAll(io.LimitReader(md.UnverifiedBody, MaxDecryptedSize+1))
-	if err != nil {
-		return DecryptOutcome{}, err
-	}
-	if int64(len(plain)) > MaxDecryptedSize {
-		return DecryptOutcome{}, ErrMessageTooLarge
+
+	limited := io.LimitReader(md.UnverifiedBody, maxSize+1)
+	buf := make([]byte, 64*1024)
+	var written int64
+	for {
+		n, rErr := limited.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if written > maxSize {
+				return DecryptOutcome{}, ErrMessageTooLarge
+			}
+			if _, wErr := dst.Write(buf[:n]); wErr != nil {
+				return DecryptOutcome{}, wErr
+			}
+			if opts.OnProgress != nil {
+				opts.OnProgress(written)
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			return DecryptOutcome{}, rErr
+		}
 	}
 
 	var recIDs []string
@@ -715,8 +937,7 @@ func DecryptBytes(
 	}
 
 	return DecryptOutcome{
-		Data:             plain,
-		Plaintext:        string(plain),
+		DecryptedSize:    written,
 		OriginalFilename: origName,
 		RecipientKeyIDs:  recIDs,
 		UsedKeyID:        usedKeyID,
@@ -771,22 +992,28 @@ func VerifyCleartext(signedText string, keyring []StoredKey) (string, []Signatur
 	return string(block.Plaintext), sigs, nil
 }
 
-func SignDetached(data []byte, signer StoredKey, pass string) (string, error) {
+// SignDetachedStream creates an armored detached signature by streaming src into dst.
+func SignDetachedStream(dst io.Writer, src io.Reader, signer StoredKey, pass string) error {
 	ent, err := LoadEntityFromStoredKey(signer, true)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := DecryptEntity(ent, pass); err != nil {
-		return "", err
+		return err
 	}
+	return openpgp.ArmoredDetachSign(dst, ent, src, nil)
+}
+
+func SignDetached(data []byte, signer StoredKey, pass string) (string, error) {
 	var out bytes.Buffer
-	if err := openpgp.ArmoredDetachSign(&out, ent, bytes.NewReader(data), nil); err != nil {
+	if err := SignDetachedStream(&out, bytes.NewReader(data), signer, pass); err != nil {
 		return "", err
 	}
 	return out.String(), nil
 }
 
-func VerifyDetached(data, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo, error) {
+// VerifyDetachedStream verifies a detached signature by streaming src without buffering the payload.
+func VerifyDetachedStream(src io.Reader, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo, error) {
 	var el openpgp.EntityList
 	for _, k := range keyring {
 		if ent, err := LoadEntityFromStoredKey(k, false); err == nil {
@@ -796,9 +1023,9 @@ func VerifyDetached(data, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo
 	var signer *openpgp.Entity
 	var err error
 	if bytes.Contains(sigBytes, []byte("-----BEGIN PGP SIGNATURE-----")) {
-		signer, err = openpgp.CheckArmoredDetachedSignature(el, bytes.NewReader(data), bytes.NewReader(sigBytes), nil)
+		signer, err = openpgp.CheckArmoredDetachedSignature(el, src, bytes.NewReader(sigBytes), nil)
 	} else {
-		signer, err = openpgp.CheckDetachedSignature(el, bytes.NewReader(data), bytes.NewReader(sigBytes), nil)
+		signer, err = openpgp.CheckDetachedSignature(el, src, bytes.NewReader(sigBytes), nil)
 	}
 	if err != nil {
 		v := false
@@ -810,6 +1037,10 @@ func VerifyDetached(data, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo
 		Valid:      &v,
 		SignerName: firstIdentity(signer),
 	}}, nil
+}
+
+func VerifyDetached(data, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo, error) {
+	return VerifyDetachedStream(bytes.NewReader(data), sigBytes, keyring)
 }
 
 func firstIdentity(e *openpgp.Entity) string {
@@ -975,13 +1206,6 @@ func ExportAllPublicKeys(keys []StoredKey) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func PackZipFiles(entries []struct {
-	Path string
-	Data []byte
-}) ([]byte, error) {
-	return PackZipFilesWithProgress(entries, nil)
-}
-
 func sanitizeZipEntryPath(p string) string {
 	clean := strings.ReplaceAll(p, "\\", "/")
 	clean = strings.TrimLeft(clean, "/")
@@ -996,35 +1220,39 @@ func sanitizeZipEntryPath(p string) string {
 	return strings.Join(kept, "/")
 }
 
-func PackZipFilesWithProgress(entries []struct {
-	Path string
-	Data []byte
-}, onProgress func(done, total int, current string)) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+// PackZipStreamWithProgress writes ZipStreamEntry entries directly to dst without buffering
+// the full uncompressed or compressed archive in memory.
+func PackZipStreamWithProgress(dst io.Writer, entries []ZipStreamEntry, onProgress func(done, total int, current string)) error {
+	zw := zip.NewWriter(dst)
 	total := len(entries)
+	buf := make([]byte, 64*1024)
 	for i, e := range entries {
 		safePath := sanitizeZipEntryPath(e.Path)
 		if safePath == "" {
 			continue
 		}
-		w, err := zw.Create(safePath)
+		rc, err := e.Open()
 		if err != nil {
 			_ = zw.Close()
-			return nil, err
+			return err
 		}
-		if _, err := w.Write(e.Data); err != nil {
+		w, err := zw.Create(safePath)
+		if err != nil {
+			_ = rc.Close()
 			_ = zw.Close()
-			return nil, err
+			return err
 		}
+		if _, err := io.CopyBuffer(w, rc, buf); err != nil {
+			_ = rc.Close()
+			_ = zw.Close()
+			return err
+		}
+		_ = rc.Close()
 		if onProgress != nil {
 			onProgress(i+1, total, safePath)
 		}
 	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return zw.Close()
 }
 
 func StripPgpExtension(filename string) string {

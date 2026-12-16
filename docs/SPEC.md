@@ -37,6 +37,11 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
          └──────┬────────┘   └──────┬────────┘
                 └────────┬──────────┘
                          ▼
+               ┌───────────────────┐
+               │ internal/app      │  Shared file/folder use cases
+               │ (Service)         │
+               └─────────┬─────────┘
+                         ▼
                ┌───────────────────┐       ┌────────────────┐
                │ internal/vault    │──────▶│ internal/hwkey │  FIDO2 hmac-secret
                │ (Store)           │       └────────────────┘
@@ -44,13 +49,15 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
                    ▼          ▼
          ┌──────────────┐  ┌────────────────┐
          │ internal/pgp │  │ internal/cloud │  Drive, Dropbox, links, VKS
-         └──────────────┘  └────────────────┘
+         │ (Provider)   │  └────────────────┘
+         └──────────────┘
 ```
 
 | Package | Responsibility |
 |---|---|
 | `cmd/keynix` | Entry point. No argument or `gui` starts the Fyne app; otherwise runs a CLI subcommand. |
-| `internal/pgp` | Wraps `ProtonMail/go-crypto/openpgp`: key generation, parsing, inspection, certification, encrypt/decrypt, sign/verify, recipient discovery, armor detection. |
+| `internal/app` | Shared application use cases for both GUI and CLI: recipient resolution, safe key import, streaming file & zipped-folder encryption, streaming decryption. |
+| `internal/pgp` | `Provider` abstraction (`OpenPGPProvider`) over `ProtonMail/go-crypto/openpgp`: key generation, revocation certificates, parsing, inspection, certification, streaming encrypt/decrypt (`EncryptStream`, `DecryptStream`), sign/verify, recipient discovery, armor detection. |
 | `internal/vault` | `Store`: vault file format, key slots, unlock/lock, atomic persistence, history, settings, passphrase cache. |
 | `internal/hwkey` | FIDO2 device enumeration, `hmac-secret` enrollment and derivation, HKDF combination, recovery-key generation. |
 | `internal/cloud` | `StorageBackend` registry (Google Drive, Dropbox), loopback OAuth + PKCE, share-link normalisation and fetch, `keys.openpgp.org` lookup/upload. |
@@ -67,7 +74,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 
 | ID | Requirement |
 |---|---|
-| V-1 | On first run, the user sets a Master Password (≥ 16 characters, counted as Unicode characters) and an empty vault is created at `~/.keynix/vault.enc`. |
+| V-1 | On first run, the user sets a Master Password (≥ 16 characters, counted as Unicode characters, rejecting repetitive `< 4` unique-rune / trivial patterns) with a live entropy/strength meter shown across Vault Creation, Recovery, and Password Change dialogs, and an empty vault is created at `~/.keynix/vault.enc`. |
 | V-2 | The vault directory is created with mode `0700`, the vault file with `0600`. |
 | V-3 | Unlock with the Master Password; if a hardware slot exists, also require a FIDO2 touch (and PIN if set). |
 | V-4 | Lock zeroes the in-memory data-encryption key, clears and zeroes the passphrase cache, wipes decrypted vault data and UI view/inspector state, and returns to the unlock gate. |
@@ -82,7 +89,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | H-1 | Enumerate USB HID FIDO2 devices and enroll a credential with the `hmac-secret` extension, RP ID scoped to Keynix. |
 | H-1b | 2FA can be chosen when the vault is created. The key is enrolled (touch) before the vault file is written, so a missing key or a cancelled touch creates nothing; the Recovery Key is then shown before the workspace opens. |
 | H-2 | Enabling 2FA returns a one-time Recovery Key: 160 random bits, Base32, formatted `KNX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. |
-| H-3 | The Recovery Key alone unlocks the vault, forces a new Master Password and removes the hardware binding (`keynix recover`). |
+| H-3 | The Recovery Key is one-time: it unlocks the vault, forces a new Master Password, removes the hardware binding, clears the used `recoverySlot` and rotates the DEK (`keynix recover`). |
 | H-4 | Enabling 2FA always re-verifies the current Master Password and is refused if a key is already bound (disable first). |
 | H-4b | Disabling 2FA requires the current Master Password **and** a touch on the bound key; it returns to password-only mode and invalidates the old Recovery Key. |
 | H-5 | Recovery-key input is case-insensitive; hyphens and spaces are ignored. |
@@ -95,6 +102,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | K-2 | Import armored or binary public/private keys from file, clipboard or `keys.openpgp.org`. Re-importing a key updates it (upsert by key ID) while preserving custom alias, tags, trust, favorite and notes. |
 | K-3 | Inspect: fingerprint, algorithm, creation/expiry, subkeys with usage flags, user IDs and certifications, armored export. |
 | K-4 | Certify (sign) another public key with a local private key. |
+| K-4b | Generate standalone OpenPGP revocation certificates (`.rev.asc`, without leaking unencrypted private keys), apply revocation certificates to public keys, and propagate `Revoked` status across keyring upserts. |
 | K-5 | Change a private key's passphrase (preserving alias, tags and ownertrust). |
 | K-6 | Export all public keys as a single armored block. |
 | K-7 | Match e-mail addresses in pasted text against the keyring to pre-select recipients and list unknown addresses. |
@@ -110,8 +118,8 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | C-3 | Create and verify detached signatures (`.sig.asc`) and cleartext signatures. Verification reports signer, key ID and validity. |
 | C-4 | Detect PGP artifact type (message, signature, public key, private key) from content and file name. |
 | C-5 | Record the SHA-256 of ciphertext and plaintext for monitored items. |
-| C-6 | Output safety: the literal-data file name chosen by the sender, and names from HTTP headers or URLs, are reduced to a bare file name (no directories, `.`/`..`, control or reserved characters). Decrypted, encrypted, signature and fetched files are written with `O_EXCL`; an existing name gets a ` (n)` suffix. Plaintext and encrypted outputs are written with mode `0600`. Zip packing strips `../` and leading `/` segments to prevent Zip Slip. |
-| C-7 | Decompression, plaintext, and folder/batch encryption inputs are capped at 512 MB per operation; non-regular files (symlinks, FIFOs, devices) are skipped/rejected during file encryption and shredding (`Lstat`). |
+| C-6 | Output safety: the literal-data file name chosen by the sender, and names from HTTP headers or URLs, are reduced to a bare file name (no directories, `.`/`..`, control or reserved characters). Decrypted, encrypted, signature and fetched files in both GUI and CLI are written with `O_EXCL` (requiring explicit `--force` in CLI `--out` to overwrite atomically); an auto-named existing file gets a ` (n)` suffix. Plaintext and encrypted outputs are written with mode `0600`. Zip packing strips `../` and leading `/` segments to prevent Zip Slip. |
+| C-7 | Decompression, plaintext, and folder/batch/CLI encryption inputs are capped at 512 MB per operation (key import at 10 MB); non-regular files (symlinks, FIFOs, devices) are skipped/rejected during encryption, CLI reads and shredding (`Lstat`). |
 | C-8 | The literal-data file name embedded when encrypting is the base name only, so local directory paths never reach recipients. |
 | C-9 | CLI `--to` matches a key ID, fingerprint or e-mail exactly; unknown or ambiguous entries are errors. |
 
@@ -132,8 +140,8 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 
 | ID | Requirement |
 |---|---|
-| L-1 | Connect Google Drive and Dropbox with OAuth 2.0 authorization-code + PKCE (S256), using a loopback redirect on an ephemeral `127.0.0.1` port that is closed after the exchange (RFC 8252). |
-| L-2 | Tokens (and refresh tokens) are stored only inside the encrypted vault, under `cloudAuth.accounts[<backend id>]`. |
+| L-1 | Connect Google Drive and Dropbox with OAuth 2.0 authorization-code + PKCE (S256), using a loopback redirect on an ephemeral `127.0.0.1` port that is closed after the exchange (RFC 8252). Google Drive supports toggling between full `drive` and narrower `drive.file` scopes. |
+| L-2 | Tokens (and refresh tokens) are stored only inside the encrypted vault, under `cloudAuth.accounts[<backend id>]`, and expired access tokens are automatically refreshed via `RefreshToken` and persisted back to the vault. |
 | L-3 | Backends implement `List`, `Download`, `Upload`, `Share`; new backends register through `cloud.RegisterBackend`. |
 | L-4 | `fetch-link` accepts Google Drive, Dropbox, GitHub and plain URLs, rewrites them to direct-download URLs, allows only `http`/`https`, blocks `localhost` (including trailing-dot / subdomains), `.local`/`.internal`, and private/CGNAT/loopback/multicast IPs across initial requests and up to 5 HTTP redirects (stripping `Authorization`/`Cookie` on redirects), and caps downloads at 50 MB. Browser launches (`OpenBrowserURL`) also enforce `http`/`https`. |
 | L-5 | Public-key lookup by e-mail, fingerprint or key ID, and upload, via `keys.openpgp.org` VKS API (responses capped at 2 MB for lookup, 1 MB for upload). |
@@ -166,8 +174,8 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | `keynix keys` | List keyring entries. |
 | `keynix keygen --name N --email E` | Generate a key pair. |
 | `keynix import <file>` | Import keys. |
-| `keynix encrypt --in F --to R` / `--symmetric --pass P` | Encrypt a file. |
-| `keynix decrypt --in F [--pass P]` | Decrypt a file. |
+| `keynix encrypt --in F --to R` / `--symmetric --pass P [--force]` | Encrypt a regular file (≤ 512 MB, mode `0600`). |
+| `keynix decrypt --in F [--pass P] [--force]` | Decrypt a regular file (≤ 512 MB, mode `0600`). |
 | `keynix sign --in F --key ID [--pass P]` | Detached signature. |
 | `keynix verify --in F --sig S` | Verify detached signature. |
 | `keynix fetch-link --url U [--out F]` | Download from a share link (no vault needed). |
@@ -211,8 +219,8 @@ with FIDO2:      hw  = hmac-secret(credentialId, hwSalt)          # 32 bytes, fr
                                    info = "aes256gcm-dek-wrap")
 recovery slot:   KEK = Argon2id(normalisedRecoveryKey, salt16, same params)
 
-wrappedDek  = AES-256-GCM(KEK, DEK)        # random 96-bit nonce
-data        = AES-256-GCM(DEK, VaultData)   # fresh nonce on every save
+wrappedDek  = AES-256-GCM(KEK, DEK)                     # random 96-bit nonce
+data        = AES-256-GCM(DEK, VaultData, aad=Header)   # fresh nonce on every save; binds slots/version/kdf
 ```
 
 Intermediate keys are zeroed after use where Go allows it.
@@ -242,20 +250,20 @@ environment variables (visible in process listings and shell history).
 
 **Known limitations, tracked for future releases:**
 
-- There is no password strength meter beyond the 16-character minimum.
-- The Google Drive OAuth scope is `drive` (full access), needed to browse existing files;
-  a narrower `drive.file` mode is planned.
 - Auto-lock cannot see mouse movement; only keyboard input, editing and vault access count as activity.
 - Decrypted monitored items live inside the vault and in process memory; Go's GC cannot
   guarantee every copy of a secret is wiped (because Go strings/slices may be copied by the runtime).
 - No independent security audit has been performed.
 
-## 8. Testing
+## 8. Testing & Assurance
 
-`make test` runs `go vet` and `go test -count=1 ./...` with the Wayland tag. Unit tests cover
-OpenPGP round-trips and zip-path sanitization, vault setup/unlock/recovery and passphrase-cache locking,
-FIDO2 key combination and recovery-key format, cloud registry, link normalisation, SSRF/redirect guards and symlink-safe shredding,
-UI theme/workspace/explorer/key-trust/alias-tag/tab-switch behaviour, and the security fixes:
-path-traversal-safe output names, non-overwriting and atomic writes, the decompression and input caps,
-re-authentication for 2FA and password changes, auto-lock timing, and error translation.
+`make test` runs `go vet` and `go test -count=1 ./...` with the Wayland tag. Unit, mock-HTTP, and fuzz tests cover:
+- OpenPGP buffered & streaming round-trips (`EncryptStream`, `DecryptStream`), `Provider` interface, revocation certificates, decompression bomb limits, and zip-path sanitization (`FuzzParseKeysAndInspect`, `FuzzDecryptStreamBounded`, `FuzzSanitizeZipEntryPath`)
+- Vault setup/unlock/recovery, DEK rotation, GCM envelope AAD verification, malformed nonce rejection (`FuzzVaultEnvelopeJSONAndOpen`), password strength evaluation, and passphrase-cache locking
+- Shared application workflows (`internal/app`) for single-file and folder zip+encrypt streaming and key import guards
+- FIDO2 key combination and recovery-key format
+- Cloud registry, OAuth `drive.file` scope & `RefreshToken` persistence, mock HTTP tests for Google Drive / Dropbox / `keys.openpgp.org`, link normalisation (`FuzzNormalizeShareLink`), SSRF/redirect guards and symlink-safe shredding
+- UI theme/workspace/explorer/key-trust/alias-tag/tab-switch behaviour, password strength meter, and security fixes (collision-free `O_EXCL` & atomic writes, non-regular file rejection, re-authentication, auto-lock timing, and error translation)
+
+CI (`.github/workflows/release.yml`, `.github/workflows/ci.yml`) additionally enforces `go test -race`, fuzz smoke runs, `govulncheck`, `staticcheck`, `gitleaks`, `CodeQL`, CycloneDX JSON SBOM generation, Sigstore Cosign keyless signing, and SHA-256 release manifests (`checksums.txt`). Vulnerability disclosure and release verification policies live in [SECURITY.md](../SECURITY.md); backup/recovery and FIDO2 operational guides live in [OPERATIONS.md](OPERATIONS.md).
 Run `go test -short ./...` to skip the 512 MB decompression-bomb test.

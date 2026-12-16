@@ -66,6 +66,11 @@ func (ui *AppUI) runKeyScan(manual bool) {
 	}
 	res := keyscan.Scan(context.Background(), keyscan.Options{}, knownKeyKinds(snap))
 	fyne.Do(func() {
+		defer func() {
+			if ui.onKeyScanDone != nil {
+				ui.onKeyScanDone()
+			}
+		}()
 		if _, unlocked := ui.store.Status(); !unlocked {
 			return
 		}

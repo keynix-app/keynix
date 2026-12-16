@@ -27,7 +27,19 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version-file: go.mod }
       - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
-      - run: go vet -tags wayland ./... && go test -short -tags wayland ./...
+      - name: Vet and test (with race detector)
+        run: go vet -tags wayland ./... && go test -race -short -tags wayland ./...
+      - name: Fuzz smoke check
+        run: |
+          go test -tags wayland -fuzz=FuzzVaultEnvelopeJSONAndOpen -fuzztime=5s ./internal/vault
+          go test -tags wayland -fuzz=FuzzSanitizeZipEntryPath -fuzztime=5s ./internal/pgp
+          go test -tags wayland -fuzz=FuzzParseKeysAndInspect -fuzztime=5s ./internal/pgp
+          go test -tags wayland -fuzz=FuzzDecryptStreamBounded -fuzztime=5s ./internal/pgp
+          go test -tags wayland -fuzz=FuzzNormalizeShareLink -fuzztime=5s ./internal/cloud
+      - name: Static analysis & vulnerability scan
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          go run honnef.co/go/tools/cmd/staticcheck@latest -tags wayland ./...
 
   linux:
     needs: test
@@ -122,10 +134,28 @@ jobs:
     needs: [linux, macos, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
     steps:
+      - name: Checkout
+        run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
       - uses: actions/download-artifact@v4
         with: { path: dist, merge-multiple: true }
+      - name: Generate CycloneDX SBOM
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@latest mod -json -output "dist/keynix-$v-sbom.cdx.json"
       - run: cd dist && sha256sum * > checksums.txt && cat checksums.txt
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign checksum manifest with Sigstore Cosign (keyless OIDC)
+        run: |
+          cosign sign-blob --yes \
+            --output-signature dist/checksums.txt.sig \
+            --output-certificate dist/checksums.txt.pem \
+            dist/checksums.txt
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}

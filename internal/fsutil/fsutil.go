@@ -5,6 +5,7 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,15 @@ func SanitizeFilename(name, fallback string) string {
 // ever overwriting an existing file: "a.txt" becomes "a (1).txt", "a (2).txt"…
 // It returns the path that was written.
 func WriteNewFile(dir, name string, data []byte, perm os.FileMode) (string, error) {
+	return WriteStreamNew(dir, name, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteStreamNew creates a collision-free file in dir using O_EXCL and invokes
+// writeFn with the open file writer. On error, the partially created file is removed.
+func WriteStreamNew(dir, name string, perm os.FileMode, writeFn func(io.Writer) error) (string, error) {
 	name = SanitizeFilename(name, "")
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)
@@ -69,7 +79,12 @@ func WriteNewFile(dir, name string, data []byte, perm os.FileMode) (string, erro
 		if err != nil {
 			return "", err
 		}
-		if _, err := f.Write(data); err != nil {
+		if err := writeFn(f); err != nil {
+			_ = f.Close()
+			_ = os.Remove(p)
+			return "", err
+		}
+		if err := f.Sync(); err != nil {
 			_ = f.Close()
 			_ = os.Remove(p)
 			return "", err
@@ -87,6 +102,15 @@ func WriteNewFile(dir, name string, data []byte, perm os.FileMode) (string, erro
 // directory, fsyncs it, renames it over path and fsyncs the directory, so a
 // crash leaves either the old or the new content, never a truncated file.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return WriteStreamAtomic(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteStreamAtomic streams output into a temp file in path's directory, fsyncs,
+// and atomically renames it over path.
+func WriteStreamAtomic(path string, perm os.FileMode, writeFn func(io.Writer) error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -103,7 +127,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Chmod(perm); err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	if err := writeFn(tmp); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {

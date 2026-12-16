@@ -1,12 +1,16 @@
 package fyneui
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"image/color"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +20,7 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/cloud"
 	"github.com/keynix-app/keynix/internal/i18n"
 	"github.com/keynix-app/keynix/internal/pgp"
 	"github.com/keynix-app/keynix/internal/vault"
@@ -187,9 +192,30 @@ func (ui *AppUI) resolveDecryptPassphrases(
 	})
 }
 
+func sha256File(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func (ui *AppUI) addMonitoredItem(
 	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
 	encBytes []byte,
+	out pgp.DecryptOutcome,
+) string {
+	return ui.addMonitoredItemWithCipherSHA(sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL, pgp.ComputeSHA256(encBytes), out)
+}
+
+func (ui *AppUI) addMonitoredItemWithCipherSHA(
+	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
+	encSHA256 string,
 	out pgp.DecryptOutcome,
 ) string {
 	snap, _ := ui.store.Snapshot()
@@ -225,7 +251,7 @@ func (ui *AppUI) addMonitoredItem(
 		SourceURL:          sourceURL,
 		RecipientKeyIDs:    out.RecipientKeyIDs,
 		RecipientLabels:    labels,
-		EncryptedSHA256:    pgp.ComputeSHA256(encBytes),
+		EncryptedSHA256:    encSHA256,
 		DecryptedSHA256:    pgp.ComputeSHA256(out.Data),
 		ContentBytesBase64: base64.StdEncoding.EncodeToString(out.Data),
 		MimeType:           mime,
@@ -234,10 +260,13 @@ func (ui *AppUI) addMonitoredItem(
 		IsDirty:            false,
 		IsSymmetric:        out.IsSymmetric,
 	}
-	_ = ui.store.Update(func(d *vault.VaultData) error {
+	if uErr := ui.store.Update(func(d *vault.VaultData) error {
 		d.Monitored = append([]vault.MonitoredItem{item}, d.Monitored...)
 		return nil
-	})
+	}); uErr != nil {
+		ui.showErr(uErr)
+		return ""
+	}
 	return id
 }
 
@@ -375,7 +404,7 @@ func keyTrustChoices(vi bool) []choice {
 }
 
 func (ui *AppUI) setKeyOwnerTrust(keyID, trust string) {
-	_ = ui.store.Update(func(d *vault.VaultData) error {
+	if uErr := ui.store.Update(func(d *vault.VaultData) error {
 		for i := range d.Keyring {
 			if d.Keyring[i].ID == keyID {
 				d.Keyring[i].OwnerTrust = trust
@@ -383,7 +412,10 @@ func (ui *AppUI) setKeyOwnerTrust(keyID, trust string) {
 			}
 		}
 		return nil
-	})
+	}); uErr != nil {
+		ui.showErr(uErr)
+		return
+	}
 	if ui.selectedItem != nil && ui.selectedItem.Kind == "key" && ui.selectedItem.Key != nil && ui.selectedItem.Key.ID == keyID {
 		updated := *ui.selectedItem.Key
 		updated.OwnerTrust = trust
@@ -437,6 +469,30 @@ func keyDisplayName(k pgp.StoredKey) string {
 
 func keyLabelWithID(k pgp.StoredKey) string {
 	return fmt.Sprintf("%s (%s)", keyDisplayName(k), k.ID)
+}
+
+func recipientOptionLabel(k pgp.StoredKey, vi bool) string {
+	base := keyLabelWithID(k)
+	if err := pgp.ValidateRecipientKey(k, time.Now()); err != nil {
+		switch {
+		case k.Revoked:
+			if vi {
+				return base + " [⚠ Đã thu hồi]"
+			}
+			return base + " [⚠ Revoked]"
+		case strings.EqualFold(strings.TrimSpace(k.OwnerTrust), "never"):
+			if vi {
+				return base + " [⚠ Không tin cậy]"
+			}
+			return base + " [⚠ Untrusted]"
+		default:
+			if vi {
+				return base + " [⚠ Hết hạn]"
+			}
+			return base + " [⚠ Expired]"
+		}
+	}
+	return base
 }
 
 func normalizeKeyTags(raw string) []string {
@@ -497,7 +553,7 @@ func collectAllKeyTags(keyring []pgp.StoredKey) []string {
 func (ui *AppUI) setKeyAliasAndTags(keyID, alias string, tags []string) {
 	cleanAlias := strings.TrimSpace(alias)
 	cleanTags := append([]string(nil), tags...)
-	_ = ui.store.Update(func(d *vault.VaultData) error {
+	if uErr := ui.store.Update(func(d *vault.VaultData) error {
 		for i := range d.Keyring {
 			if d.Keyring[i].ID == keyID {
 				d.Keyring[i].Alias = cleanAlias
@@ -506,7 +562,10 @@ func (ui *AppUI) setKeyAliasAndTags(keyID, alias string, tags []string) {
 			}
 		}
 		return nil
-	})
+	}); uErr != nil {
+		ui.showErr(uErr)
+		return
+	}
 	if ui.selectedItem != nil && ui.selectedItem.Kind == "key" && ui.selectedItem.Key != nil && ui.selectedItem.Key.ID == keyID {
 		updated := *ui.selectedItem.Key
 		updated.Alias = cleanAlias
@@ -573,4 +632,21 @@ func (ui *AppUI) buildKeyIdentityAndTagsEditor(k pgp.StoredKey) fyne.CanvasObjec
 		quickBox,
 		saveBtn,
 	), nil)
+}
+
+func (ui *AppUI) freshCloudAuth(ctx context.Context, provider string) (cloud.BackendAuth, error) {
+	if provider == "google-drive" {
+		provider = "google"
+	}
+	snap, err := ui.store.Snapshot()
+	if err != nil {
+		return cloud.BackendAuth{}, err
+	}
+	auth := snap.CloudAuth.GetBackendAuth(provider)
+	return cloud.EnsureValidAuth(ctx, auth, func(updated cloud.BackendAuth) {
+		_ = ui.store.UpdateQuiet(func(d *vault.VaultData) error {
+			d.CloudAuth.SetBackendAuth(provider, updated)
+			return nil
+		})
+	})
 }

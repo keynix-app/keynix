@@ -207,6 +207,11 @@ func (ui *AppUI) showVaultGate() {
 	if !initialized {
 		pass1.SetPlaceHolder(fmt.Sprintf(ui.tr("Mật khẩu chính (tối thiểu %d ký tự)", "Master Password (%d+ characters)"), vault.MinPasswordLen))
 		pass2.SetPlaceHolder(ui.tr("Nhập lại mật khẩu", "Confirm password"))
+		pwMeter := ui.buildPasswordStrengthMeter(pass1, func() {
+			if ui.win != nil && ui.win.Content() != nil {
+				ui.win.Content().Refresh()
+			}
+		})
 		pinEntry.Hide()
 		useKey.OnChanged = func(on bool) {
 			if on {
@@ -218,7 +223,7 @@ func (ui *AppUI) showVaultGate() {
 			}
 			ui.win.Content().Refresh() // re-layout for the shown/hidden PIN field
 		}
-		fields = append(fields, pass1, pass2, useKey, pinEntry)
+		fields = append(fields, pass1, pwMeter, pass2, useKey, pinEntry)
 	} else {
 		pass1.SetPlaceHolder(ui.tr("Mật khẩu chính", "Master Password"))
 		fields = append(fields, pass1)
@@ -324,4 +329,94 @@ func (ui *AppUI) createVaultWithKey(password, pin string, msg *gateMessage, setB
 			ui.showRecoveryKeySheet(code, ui.showMainWorkspace)
 		})
 	}()
+}
+
+type ratioBarLayout struct {
+	ratio float64
+}
+
+func (l *ratioBarLayout) MinSize(_ []fyne.CanvasObject) fyne.Size {
+	return fyne.NewSize(80, 6)
+}
+
+func (l *ratioBarLayout) Layout(objs []fyne.CanvasObject, size fyne.Size) {
+	if len(objs) < 2 {
+		return
+	}
+	objs[0].Move(fyne.NewPos(0, 0))
+	objs[0].Resize(size)
+	r := l.ratio
+	if r < 0 {
+		r = 0
+	}
+	if r > 1 {
+		r = 1
+	}
+	w := size.Width * float32(r)
+	if r > 0 && w < 6 {
+		w = 6
+	}
+	objs[1].Move(fyne.NewPos(0, 0))
+	objs[1].Resize(fyne.NewSize(w, size.Height))
+}
+
+func strengthTierColor(score int) color.Color {
+	switch score {
+	case 0, 1:
+		return color.NRGBA{R: 0xDC, G: 0x26, B: 0x26, A: 0xFF} // red
+	case 2:
+		return color.NRGBA{R: 0xD9, G: 0x77, B: 0x06, A: 0xFF} // amber
+	case 3:
+		return color.NRGBA{R: 0x02, G: 0x84, B: 0xC7, A: 0xFF} // sky blue
+	default:
+		return color.NRGBA{R: 0x16, G: 0xA3, B: 0x4A, A: 0xFF} // green
+	}
+}
+
+func (ui *AppUI) buildPasswordStrengthMeter(entry *widget.Entry, onVisChanged func()) fyne.CanvasObject {
+	track := canvas.NewRectangle(color.NRGBA{R: 0x80, G: 0x80, B: 0x80, A: 0x38})
+	track.CornerRadius = 3
+	fill := canvas.NewRectangle(strengthTierColor(0))
+	fill.CornerRadius = 3
+	barLayout := &ratioBarLayout{}
+	bar := container.New(barLayout, track, fill)
+
+	lbl := canvas.NewText("", theme.Color(theme.ColorNamePlaceHolder))
+	lbl.TextSize = 11
+
+	box := container.NewVBox(bar, lbl)
+	box.Hide()
+
+	prevVisible := false
+	entry.OnChanged = func(s string) {
+		if s == "" {
+			if prevVisible {
+				prevVisible = false
+				box.Hide()
+				if onVisChanged != nil {
+					onVisChanged()
+				}
+			}
+			return
+		}
+		st := vault.EvaluatePasswordStrength(s)
+		barLayout.ratio = st.Ratio
+		c := strengthTierColor(st.Score)
+		fill.FillColor = c
+		fill.Refresh()
+		bar.Refresh()
+		lbl.Text = ui.tr(st.LabelVI, st.LabelEN)
+		lbl.Color = c
+		lbl.Refresh()
+		if !prevVisible {
+			prevVisible = true
+			box.Show()
+			if onVisChanged != nil {
+				onVisChanged()
+			}
+		} else {
+			box.Refresh()
+		}
+	}
+	return box
 }

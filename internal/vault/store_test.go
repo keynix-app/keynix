@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -128,9 +129,98 @@ func TestVaultHardware2FAAndRecovery(t *testing.T) {
 	if err := store.UnlockWithRecoveryKey(recKey, "brand-new-master-88"); err != nil {
 		t.Fatalf("UnlockWithRecoveryKey failed: %v", err)
 	}
-	enabledAfter, _, _ := store.RequiresHardwareKey()
-	if enabledAfter {
-		t.Fatalf("expected hardware binding cleared after recovery")
+	enabledAfter, _, hasRecAfter := store.RequiresHardwareKey()
+	if enabledAfter || hasRecAfter {
+		t.Fatalf("expected hardware binding and one-time recovery slot cleared after recovery, enabled=%v hasRec=%v", enabledAfter, hasRecAfter)
+	}
+	store.Lock()
+	if err := store.UnlockWithRecoveryKey(recKey, "another-pass-9999"); !errors.Is(err, ErrNoRecoverySlot) {
+		t.Fatalf("expected reused recovery key to fail with ErrNoRecoverySlot, got %v", err)
+	}
+	if err := store.Unlock("brand-new-master-88"); err != nil {
+		t.Fatalf("expected new master password unlock after recovery, got %v", err)
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenActions := map[string]bool{}
+	for _, h := range snap.History {
+		seenActions[h.Action] = true
+	}
+	if !seenActions["2fa-enable"] || !seenActions["recover"] {
+		t.Fatalf("expected audit history for 2fa-enable and recover, got %+v", snap.History)
+	}
+	if _, err := store.EnableHardware2FA("brand-new-master-88", newEnrolled(5)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DisableHardware2FAWithSecret("brand-new-master-88", newEnrolled(5).Secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ChangeMasterPassword("brand-new-master-88", "rotated-master-9999"); err != nil {
+		t.Fatal(err)
+	}
+	snap2, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen2 := map[string]bool{}
+	for _, h := range snap2.History {
+		seen2[h.Action] = true
+	}
+	if !seen2["2fa-disable"] || !seen2["password-change"] {
+		t.Fatalf("expected audit history for 2fa-disable and password-change, got %+v", snap2.History)
+	}
+}
+
+func TestReadVaultEnvelopeRejectsSymlinkAndDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := readVaultEnvelope(dir); !errors.Is(err, ErrUnsupportedVault) {
+		t.Fatalf("expected directory rejected with ErrUnsupportedVault, got %v", err)
+	}
+	realFile := filepath.Join(dir, "real.enc")
+	if err := os.WriteFile(realFile, []byte(`{"version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(dir, "link.enc")
+	if err := os.Symlink(realFile, linkFile); err == nil {
+		if _, err := readVaultEnvelope(linkFile); !errors.Is(err, ErrUnsupportedVault) {
+			t.Fatalf("expected symlink rejected with ErrUnsupportedVault, got %v", err)
+		}
+	}
+}
+
+func TestVaultEnvelopeAADDetectsHeaderTampering(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Setup("master-secret-99"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnableHardware2FA("master-secret-99", newEnrolled(4)); err != nil {
+		t.Fatal(err)
+	}
+	store.Lock()
+
+	vaultFile := filepath.Join(dir, "vault.enc")
+	raw, err := os.ReadFile(vaultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env vaultEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	env.HardwareSlot.Label = "Tampered Device Label"
+	tampered, _ := json.MarshalIndent(env, "", "  ")
+	if err := os.WriteFile(vaultFile, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.UnlockWithHardwareSecret("master-secret-99", newEnrolled(4).Secret); err == nil {
+		t.Fatalf("expected header tampering to fail GCM AAD authentication")
 	}
 }
 
@@ -269,5 +359,171 @@ func TestPassphraseCacheClearedAndBlockedWhenLocked(t *testing.T) {
 	}
 	if store.CachedPassphraseCount() != 0 {
 		t.Fatalf("expected 0 cached passphrases when locked")
+	}
+}
+
+func TestPasswordStrengthAndKeyRevocationUpsert(t *testing.T) {
+	if st := EvaluatePasswordStrength("short"); st.Score != 0 {
+		t.Fatalf("expected short password score 0, got %+v", st)
+	}
+	if st := EvaluatePasswordStrength("aaaaaaaaaaaaaaaa"); st.Score != 1 {
+		t.Fatalf("expected repetitive 16-char password score 1, got %+v", st)
+	}
+	if st := EvaluatePasswordStrength("Correct!Horse#Battery99"); st.Score < 3 || st.EntropyBits < 80 {
+		t.Fatalf("expected strong passphrase score >= 3, got %+v", st)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Setup("aaaaaaaaaaaaaaaa"); !errors.Is(err, ErrPasswordTooWeak) {
+		t.Fatalf("expected ErrPasswordTooWeak for repetitive password, got %v", err)
+	}
+	if err := store.Setup("Strong!Master#Passphrase2026"); err != nil {
+		t.Fatalf("Setup failed for strong passphrase: %v", err)
+	}
+
+	// Simulate importing a revoked update over an existing public key in the keyring.
+	orig := pgp.StoredKey{ID: "ABCD1234ABCD1234", Fingerprint: "0000111122223333444455556666777788889999", Kind: "public", PublicKeyArmored: "old-pub"}
+	if err := store.UpsertKeys([]pgp.StoredKey{orig}); err != nil {
+		t.Fatal(err)
+	}
+	rev := orig
+	rev.PublicKeyArmored = "revoked-pub"
+	rev.Revoked = true
+	if err := store.UpsertKeys([]pgp.StoredKey{rev}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Keyring) != 1 || !snap.Keyring[0].Revoked || snap.Keyring[0].PublicKeyArmored != "revoked-pub" {
+		t.Fatalf("expected UpsertKeys to propagate revocation, got %+v", snap.Keyring)
+	}
+}
+
+func TestUnlockMigratesLegacyNilAADEnvelopeToAADBound(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pw = "Strong!Master#Passphrase2026"
+	if err := store.Setup(pw); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a legacy v2 vault payload encrypted without envelopeAAD.
+	raw, err := os.ReadFile(store.vaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env vaultEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := openAESGCMWithAAD(store.dek, env.Nonce, env.Data, envelopeAAD(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.Nonce, env.Data, err = sealAESGCM(store.dek, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyBytes, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.vaultPath, legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store.Lock()
+
+	// Unlock should accept legacy nil-AAD vault once and upgrade it on disk to AAD-bound.
+	if err := store.Unlock(pw); err != nil {
+		t.Fatalf("Unlock of legacy nil-AAD vault failed: %v", err)
+	}
+	upgradedRaw, err := os.ReadFile(store.vaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upgradedEnv vaultEnvelope
+	if err := json.Unmarshal(upgradedRaw, &upgradedEnv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openAESGCMWithAAD(store.dek, upgradedEnv.Nonce, upgradedEnv.Data, envelopeAAD(upgradedEnv)); err != nil {
+		t.Fatalf("expected vault.enc to be re-sealed with envelopeAAD after unlock: %v", err)
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.History) == 0 || snap.History[0].Action != "vault-upgrade" {
+		t.Fatalf("expected vault-upgrade audit history entry, got %+v", snap.History)
+	}
+}
+
+func TestLiveFIDO2VaultEnableUnlockDisableRoundTrip(t *testing.T) {
+	if os.Getenv("KEYNIX_TEST_FIDO2_ROUNDTRIP") != "1" {
+		t.Skip("set KEYNIX_TEST_FIDO2_ROUNDTRIP=1 to run live USB FIDO2 Vault 2FA test")
+	}
+	devs, err := hwkey.EnumerateDevices()
+	if err != nil || len(devs) == 0 {
+		t.Fatalf("expected connected USB FIDO2 key: devs=%d err=%v", len(devs), err)
+	}
+	pin := os.Getenv("KEYNIX_TEST_FIDO2_PIN")
+	enrolled, err := hwkey.EnrollHMACSecret(devs[0].Path, hwkey.DefaultRPID, "Keynix Vault Live Test", pin)
+	if err != nil {
+		t.Fatalf("EnrollHMACSecret failed: %v", err)
+	}
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pw = "Live!FIDO2#MasterPass2026"
+	if err := store.Setup(pw); err != nil {
+		t.Fatal(err)
+	}
+	recKey, err := store.EnableHardware2FA(pw, enrolled)
+	if err != nil || recKey == "" {
+		t.Fatalf("EnableHardware2FA failed: err=%v recKey=%q", err, recKey)
+	}
+	store.Lock()
+
+	// Password-only unlock must be refused when FIDO2 2FA is active.
+	if err := store.Unlock(pw); !errors.Is(err, ErrHardwareRequired) {
+		t.Fatalf("expected ErrHardwareRequired without hardware key, got %v", err)
+	}
+	// Full hardware unlock must succeed using live USB device.
+	if err := store.UnlockWithHardware(pw, pin, devs[0].Path); err != nil {
+		t.Fatalf("UnlockWithHardware with live device failed: %v", err)
+	}
+	// Disable 2FA using live USB device and verify password-only unlock works again.
+	if err := store.DisableHardware2FA(pw, pin, devs[0].Path); err != nil {
+		t.Fatalf("DisableHardware2FA with live device failed: %v", err)
+	}
+	store.Lock()
+	if err := store.Unlock(pw); err != nil {
+		t.Fatalf("expected password-only Unlock to work after DisableHardware2FA: %v", err)
+	}
+}
+
+func BenchmarkVaultUnlockArgon2id(b *testing.B) {
+	store, err := NewStore(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	const pw = "Benchmark!Master#Passphrase2026"
+	if err := store.Setup(pw); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		store.Lock()
+		if err := store.Unlock(pw); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
