@@ -221,6 +221,9 @@ type MonitoredItem struct {
 	LastModifiedAt     string   `json:"lastModifiedAt"`
 	IsDirty            bool     `json:"isDirty"`
 	IsSymmetric        bool     `json:"isSymmetric,omitempty"`
+	ReadOnly           bool     `json:"readOnly,omitempty"`
+	LocalOutputPath    string   `json:"localOutputPath,omitempty"`
+	SignatureSummary   string   `json:"signatureSummary,omitempty"`
 }
 
 type HistoryEntry struct {
@@ -278,6 +281,9 @@ type AppSettings struct {
 	DisableUpdateCheck     bool     `json:"disableUpdateCheck,omitempty"`
 	LastUpdateCheck        int64    `json:"lastUpdateCheck,omitempty"` // unix seconds
 	SkippedVersion         string   `json:"skippedVersion,omitempty"`
+	TrustedSharedDirs      []string `json:"trustedSharedDirs,omitempty"`
+	LocalInboxDir          string   `json:"localInboxDir,omitempty"`
+	RequireTrustedSigner   bool     `json:"requireTrustedSigner,omitempty"`
 }
 
 type VaultData struct {
@@ -815,6 +821,22 @@ func (s *Store) deriveHardwareSecret(pin, devicePath string) ([]byte, error) {
 	return hwkey.DeriveHMACSecret(devicePath, slot.RPID, credID, hwSalt, pin)
 }
 
+func generateRecoverySlotLocked(dek []byte) (string, *keySlot, error) {
+	recCode, err := hwkey.GenerateRecoveryKey()
+	if err != nil {
+		return "", nil, err
+	}
+	normRec, _ := hwkey.NormalizeRecoveryKey(recCode)
+	normRecBytes := []byte(normRec)
+	defer zeroBytes(normRecBytes)
+
+	newRecSlot, err := wrapDEKWithSecret(normRecBytes, dek)
+	if err != nil {
+		return "", nil, err
+	}
+	return recCode, newRecSlot, nil
+}
+
 // EnableHardware2FA binds a FIDO2 hmac-secret credential as mandatory 2FA and returns a
 // one-time Recovery Key. The current Master Password is always re-verified, and an
 // existing binding must be removed first.
@@ -831,19 +853,12 @@ func (s *Store) EnableHardware2FA(masterPassword string, enrolled *hwkey.Enrolle
 		return "", err
 	}
 
-	recCode, err := hwkey.GenerateRecoveryKey()
+	recCode, newRecSlot, err := generateRecoverySlotLocked(s.dek)
 	if err != nil {
 		return "", err
 	}
-	normRec, _ := hwkey.NormalizeRecoveryKey(recCode)
-	normRecBytes := []byte(normRec)
-	defer zeroBytes(normRecBytes)
 
 	newPwSlot, err := wrapDEKWithPasswordAndHW(masterPassword, enrolled.Secret, s.dek)
-	if err != nil {
-		return "", err
-	}
-	newRecSlot, err := wrapDEKWithSecret(normRecBytes, s.dek)
 	if err != nil {
 		return "", err
 	}
@@ -861,6 +876,62 @@ func (s *Store) EnableHardware2FA(masterPassword string, enrolled *hwkey.Enrolle
 		return "", err
 	}
 	return recCode, nil
+}
+
+// GenerateRecoveryKey creates or rotates a one-time Recovery Key slot for password-only vaults
+// after re-verifying the current Master Password.
+func (s *Store) GenerateRecoveryKey(currentPassword string) (string, error) {
+	return s.GenerateRecoveryKeyWithSecret(currentPassword, nil)
+}
+
+// GenerateRecoveryKeyWithHardware creates or rotates a one-time Recovery Key slot for FIDO2-protected
+// vaults after re-verifying both Master Password and a touch on the bound security key.
+func (s *Store) GenerateRecoveryKeyWithHardware(currentPassword, pin, devicePath string) (string, error) {
+	hwSecret, err := s.deriveHardwareSecret(pin, devicePath)
+	if err != nil {
+		return "", err
+	}
+	defer zeroBytes(hwSecret)
+	return s.GenerateRecoveryKeyWithSecret(currentPassword, hwSecret)
+}
+
+// GenerateRecoveryKeyWithSecret creates or rotates a one-time Recovery Key slot using an
+// already-derived FIDO2 hmac-secret (nil for password-only vaults).
+func (s *Store) GenerateRecoveryKeyWithSecret(currentPassword string, hwSecret []byte) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.verifyPasswordLocked(currentPassword, hwSecret); err != nil {
+		return "", err
+	}
+	recCode, newRecSlot, err := generateRecoverySlotLocked(s.dek)
+	if err != nil {
+		return "", err
+	}
+	s.recSlot = newRecSlot
+	appendHistoryLocked(&s.data, "recovery-enable", "vault", "success", "")
+	if err := s.persistLocked(); err != nil {
+		return "", err
+	}
+	return recCode, nil
+}
+
+// DisableRecoveryKey removes the one-time Recovery Key slot on password-only vaults
+// after re-verifying the current Master Password. Disabling is refused while FIDO2 2FA is active.
+func (s *Store) DisableRecoveryKey(currentPassword string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hwSlot != nil {
+		return errors.New("cannot remove recovery key while FIDO2 2FA is active")
+	}
+	if err := s.verifyPasswordLocked(currentPassword, nil); err != nil {
+		return err
+	}
+	if s.recSlot == nil {
+		return nil
+	}
+	s.recSlot = nil
+	appendHistoryLocked(&s.data, "recovery-disable", "vault", "success", "")
+	return s.persistLocked()
 }
 
 // DisableHardware2FA removes the FIDO2 binding after re-verifying the current Master
@@ -1044,6 +1115,9 @@ func (s *Store) Snapshot() (VaultData, error) {
 	}
 	if len(s.data.Settings.DismissedHints) > 0 {
 		out.Settings.DismissedHints = append([]string(nil), s.data.Settings.DismissedHints...)
+	}
+	if len(s.data.Settings.TrustedSharedDirs) > 0 {
+		out.Settings.TrustedSharedDirs = append([]string(nil), s.data.Settings.TrustedSharedDirs...)
 	}
 	return out, nil
 }

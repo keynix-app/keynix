@@ -57,6 +57,7 @@ var (
 func init() {
 	RegisterBackend(&googleDriveBackend{})
 	RegisterBackend(&dropboxBackend{})
+	RegisterBackend(&oneDriveBackend{})
 }
 
 // RegisterBackend registers or replaces a storage backend by its Descriptor().ID.
@@ -77,6 +78,8 @@ func RegisterBackend(b StorageBackend) {
 func GetBackend(id string) (StorageBackend, bool) {
 	if id == "google-drive" {
 		id = "google"
+	} else if id == "one-drive" {
+		id = "onedrive"
 	}
 	backendsMu.RLock()
 	defer backendsMu.RUnlock()
@@ -192,4 +195,46 @@ func (d *dropboxBackend) UploadStream(ctx context.Context, auth BackendAuth, fil
 
 func (d *dropboxBackend) Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error) {
 	return ShareDropboxFile(ctx, auth.AccessToken, entry.Path)
+}
+
+// Built-in OneDrive / SharePoint StorageBackend (Microsoft Graph)
+
+type oneDriveBackend struct{}
+
+func (o *oneDriveBackend) Descriptor() BackendDescriptor {
+	return BackendDescriptor{
+		ID:            "onedrive",
+		DisplayName:   "OneDrive",
+		AuthKind:      "oauth2-pkce",
+		ClientIDLabel: "Microsoft App (Client) ID",
+		SupportsOAuth: true,
+		Order:         3,
+	}
+}
+
+func (o *oneDriveBackend) List(ctx context.Context, auth BackendAuth, folderOrPath, query string) ([]CloudFileEntry, error) {
+	if auth.AccessToken == "" {
+		return nil, errors.New("missing OneDrive access token")
+	}
+	return ListOneDriveFiles(ctx, auth.AccessToken, folderOrPath, query)
+}
+
+func (o *oneDriveBackend) Download(ctx context.Context, auth BackendAuth, entry CloudFileEntry) ([]byte, error) {
+	return DownloadOneDriveFile(ctx, auth.AccessToken, entry.ID)
+}
+
+func (o *oneDriveBackend) DownloadStream(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (io.ReadCloser, error) {
+	return DownloadOneDriveStream(ctx, auth.AccessToken, entry.ID)
+}
+
+func (o *oneDriveBackend) Upload(ctx context.Context, auth BackendAuth, filename string, data []byte, targetFolder, existingID string) (string, error) {
+	return UploadOneDriveFile(ctx, auth.AccessToken, filename, data, targetFolder, existingID)
+}
+
+func (o *oneDriveBackend) UploadStream(ctx context.Context, auth BackendAuth, filename string, r io.Reader, size int64, targetFolder, existingID string) (string, error) {
+	return UploadOneDriveStream(ctx, auth.AccessToken, filename, r, size, targetFolder, existingID)
+}
+
+func (o *oneDriveBackend) Share(ctx context.Context, auth BackendAuth, entry CloudFileEntry) (string, error) {
+	return ShareOneDriveFile(ctx, auth.AccessToken, entry.ID)
 }

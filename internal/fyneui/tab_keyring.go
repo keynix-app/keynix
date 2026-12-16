@@ -303,10 +303,11 @@ func (ui *AppUI) buildKeyringTab() fyne.CanvasObject {
 			return
 		}
 		k := filtered[selectedIdx]
-		dialog.ShowConfirm(ui.tr("Xác nhận xóa khóa", "Remove Key"), fmt.Sprintf("%s (%s)?", keyDisplayName(k), k.ID), func(ok bool) {
-			if !ok {
-				return
-			}
+		msg := fmt.Sprintf(ui.tr("Xóa Public Key %s (%s) khỏi Kho Khóa?", "Remove public key %s (%s) from Keyring?"), keyDisplayName(k), k.ID)
+		if k.Kind == "keypair" || k.PrivateKeyArmored != "" {
+			msg = fmt.Sprintf(ui.tr("CẢNH BÁO: %s (%s) chứa PRIVATE KEY!\nNếu chưa sao lưu, bạn sẽ MẤT VĨNH VIỄN khả năng giải mã dữ liệu đã mã hóa bằng khóa này.", "WARNING: %s (%s) includes a PRIVATE KEY!\nUnless backed up, removing it will PERMANENTLY prevent decrypting data encrypted to this key."), keyDisplayName(k), k.ID)
+		}
+		ui.confirmDanger(ui.tr("Xác nhận xóa khóa", "Remove Key"), msg, ui.tr("Xóa khóa", "Remove Key"), func() {
 			if uErr := ui.store.Update(func(d *vault.VaultData) error {
 				var out []pgp.StoredKey
 				for _, x := range d.Keyring {
@@ -327,7 +328,7 @@ func (ui *AppUI) buildKeyringTab() fyne.CanvasObject {
 				ui.layoutThreePane()
 			}
 			ui.refreshAll()
-		}, ui.win)
+		})
 	})
 	deleteBtn.Importance = widget.LowImportance
 	updateSelectionActions = func() {

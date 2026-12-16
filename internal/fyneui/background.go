@@ -14,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/cloud"
 	"github.com/keynix-app/keynix/internal/i18n"
 	"github.com/keynix-app/keynix/internal/keyscan"
 	"github.com/keynix-app/keynix/internal/pgp"
@@ -27,13 +28,86 @@ const (
 	updateCheckInterval = 24 * time.Hour
 )
 
+var localDirWatchInterval = 2500 * time.Millisecond
+
+func (ui *AppUI) setWatchTarget(dir, activeNav string) {
+	ui.watchMu.Lock()
+	ui.watchDir = dir
+	ui.watchActive = activeNav == "local" && dir != ""
+	ui.watchMu.Unlock()
+}
+
+func (ui *AppUI) stopLocalWatcher() {
+	ui.watchMu.Lock()
+	ui.watchDir = ""
+	ui.watchActive = false
+	if ui.watchStop != nil {
+		close(ui.watchStop)
+		ui.watchStop = nil
+	}
+	ui.watchMu.Unlock()
+}
+
+func (ui *AppUI) startLocalWatcher() {
+	ui.watchMu.Lock()
+	if ui.watchStop != nil {
+		close(ui.watchStop)
+	}
+	stopCh := make(chan struct{})
+	ui.watchStop = stopCh
+	ui.watchMu.Unlock()
+
+	go func() {
+		t := time.NewTicker(localDirWatchInterval)
+		defer t.Stop()
+		var lastDir, lastFP string
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-t.C:
+			}
+			ui.watchMu.Lock()
+			dir := ui.watchDir
+			active := ui.watchActive
+			ui.watchMu.Unlock()
+			if !active || dir == "" {
+				lastDir = ""
+				lastFP = ""
+				continue
+			}
+			snap, err := ui.store.Snapshot()
+			if err != nil {
+				continue
+			}
+			fp, err := cloud.ComputeDirFingerprint(dir, snap.Settings.TrustedSharedDirs)
+			if err != nil {
+				continue
+			}
+			if lastDir == dir && lastFP != "" && fp != lastFP {
+				lastFP = fp
+				watchedDir := dir
+				fyne.Do(func() {
+					if ui.activeNav == "local" && ui.activeLocalDir == watchedDir && ui.reloadLocal != nil {
+						ui.reloadLocal()
+					}
+				})
+			} else {
+				lastDir = dir
+				lastFP = fp
+			}
+		}
+	}()
+}
+
 // startBackgroundTasks runs once per unlocked session: offer to import keys found on
-// this machine, and check GitHub for a newer release.
+// this machine, start the NFS/local folder auto-refresh watcher, and check GitHub for updates.
 func (ui *AppUI) startBackgroundTasks() {
 	if ui.bgStarted {
 		return
 	}
 	ui.bgStarted = true
+	ui.startLocalWatcher()
 	snap, err := ui.store.Snapshot()
 	if err != nil {
 		return

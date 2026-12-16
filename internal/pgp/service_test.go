@@ -417,3 +417,32 @@ func BenchmarkEncryptAndDecryptStream1MB(b *testing.B) {
 		}
 	})
 }
+
+func TestEvaluateSignaturesAndEnrichment(t *testing.T) {
+	if got := EvaluateSignatures(nil); got.Level != SigTrustUnsigned || got.HasValidKnownSigner() {
+		t.Fatalf("expected unsigned verdict, got %+v", got)
+	}
+	tr := true
+	fa := false
+	if got := EvaluateSignatures([]SignatureInfo{{KeyID: "1234", Valid: &fa, Error: "bad sig"}}); got.Level != SigTrustInvalid || got.HasValidKnownSigner() {
+		t.Fatalf("expected invalid verdict, got %+v", got)
+	}
+	if got := EvaluateSignatures([]SignatureInfo{{KeyID: "1234", Valid: nil}}); got.Level != SigTrustUnknownSigner || got.HasValidKnownSigner() {
+		t.Fatalf("expected unknown signer verdict, got %+v", got)
+	}
+	if got := EvaluateSignatures([]SignatureInfo{{KeyID: "1234", Valid: &tr, OwnerTrust: "unknown"}}); got.Level != SigTrustVerifiedImported || !got.HasValidKnownSigner() {
+		t.Fatalf("expected verified-imported verdict, got %+v", got)
+	}
+	if got := EvaluateSignatures([]SignatureInfo{{KeyID: "1234", Valid: &tr, OwnerTrust: "full"}}); got.Level != SigTrustVerifiedTrusted || !got.HasValidKnownSigner() {
+		t.Fatalf("expected verified-trusted verdict, got %+v", got)
+	}
+	for _, bad := range []SignatureInfo{
+		{KeyID: "1234", Valid: &tr, Revoked: true},
+		{KeyID: "1234", Valid: &tr, Expired: true},
+		{KeyID: "1234", Valid: &tr, OwnerTrust: "never"},
+	} {
+		if got := EvaluateSignatures([]SignatureInfo{bad}); got.Level != SigTrustUntrustedKey || got.HasValidKnownSigner() {
+			t.Fatalf("expected untrusted-key for %+v, got %+v", bad, got)
+		}
+	}
+}

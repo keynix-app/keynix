@@ -16,7 +16,7 @@ import (
 	"github.com/keynix-app/keynix/internal/vault"
 )
 
-func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.CanvasObject) {
+func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), func(folderID, label string), fyne.CanvasObject) {
 	desc := b.Descriptor()
 	provider := desc.ID
 
@@ -30,9 +30,60 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 	tokenEntry.SetPlaceHolder(ui.tr("Hoặc dán Access Token...", "Or paste Access Token..."))
 	statusText := ui.makeMutedText(ui.tr("Chưa kết nối", "Not connected"), 12)
 
+	type cloudCrumb struct {
+		id    string
+		label string
+	}
+	curFolder := ""
+	if provider == "dropbox" {
+		curFolder = "/"
+	}
+	folderStack := []cloudCrumb{}
+	folderLbl := ui.makeMutedText(ui.tr("Thư mục: Gốc", "Folder: Root"), 12)
+
 	var entries []cloud.CloudFileEntry
 	var visible []cloud.CloudFileEntry
 	var selectedID string
+	var stealthEntry *cloud.CloudFileEntry
+
+	stealthBannerLbl := ui.makeMutedText(ui.tr("Phát hiện Stealth Share (_keynix_index.pgp) trong thư mục này", "Stealth Share (_keynix_index.pgp) detected in this folder"), 12)
+	var loadFiles func()
+	var upBtn *widget.Button
+	var topBar *fyne.Container
+	openStealthBtn := widget.NewButtonWithIcon(ui.tr("Mở Stealth Share...", "Open Stealth Share..."), theme.VisibilityIcon(), func() {
+		if stealthEntry == nil {
+			return
+		}
+		se := *stealthEntry
+		listSnapshot := append([]cloud.CloudFileEntry(nil), entries...)
+		go func() {
+			auth, aErr := ui.freshCloudAuth(context.Background(), provider)
+			fyne.Do(func() {
+				if aErr != nil {
+					ui.showErr(aErr)
+					return
+				}
+				ui.openStealthCloudPackage(b, auth, se, listSnapshot)
+			})
+		}()
+	})
+	stealthBanner := ui.makeCard(container.NewBorder(nil, nil, stealthBannerLbl, openStealthBtn), nil)
+	stealthBanner.Hide()
+
+	enterFolder := func(cf cloud.CloudFileEntry) {
+		if !cf.IsFolder {
+			return
+		}
+		folderStack = append(folderStack, cloudCrumb{id: curFolder, label: cf.Name})
+		if provider == "dropbox" {
+			curFolder = cf.Path
+		} else {
+			curFolder = cf.ID
+		}
+		if loadFiles != nil {
+			loadFiles()
+		}
+	}
 
 	gridHolder := container.NewGridWrap(fyne.NewSize(200, 92))
 	gridScroll := container.NewVScroll(gridHolder)
@@ -129,6 +180,11 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 							Cloud: &ec,
 						})
 					},
+					OnDoubleTap: func() {
+						if ec.IsFolder {
+							enterFolder(ec)
+						}
+					},
 				}))
 			}
 			gridHolder.Objects = cards
@@ -141,13 +197,53 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 	authInputsBox := container.NewVBox()
 	disconnectBtn := widget.NewButton(ui.tr("Ngắt", "Disconnect"), nil)
 	disconnectBtn.Importance = widget.LowImportance
-	driveScopeCheck := widget.NewCheck(ui.tr("Chỉ cấp quyền file do Keynix tạo (drive.file — Khuyến nghị)", "Keynix files only (drive.file — Recommended)"), nil)
-	driveScopeCheck.SetChecked(true)
-	if provider != "google" {
-		driveScopeCheck.Hide()
+	driveScopeSelect, driveScopeValue := newChoiceSelect([]choice{
+		{"drive.file", ui.tr("Chỉ tệp do Keynix tạo (drive.file — Tối giản)", "Keynix files only (drive.file — Minimal)")},
+		{"drive.readonly", ui.tr("Chỉ đọc toàn Drive & Shared with me (drive.readonly — Người nhận)", "Read-Only Drive & Shared with me (drive.readonly — Recipient)")},
+		{"drive", ui.tr("Đầy đủ 2 chiều (drive — Cộng tác RW)", "Full Access (drive — 2-Way Sync)")},
+	}, "drive.file")
+	oneDriveScopeSelect, oneDriveScopeValue := newChoiceSelect([]choice{
+		{"Files.ReadWrite", ui.tr("Cá nhân (Files.ReadWrite — Mặc định)", "Personal Drive (Files.ReadWrite — Default)")},
+		{"Files.Read.All", ui.tr("Chỉ đọc & Shared with me (Files.Read.All — Người nhận)", "Read-Only + Shared with me (Files.Read.All — Recipient)")},
+		{"Files.ReadWrite.All", ui.tr("Đầy đủ 2 chiều & Shared (Files.ReadWrite.All)", "Full Collaboration & Shared (Files.ReadWrite.All)")},
+	}, "Files.ReadWrite")
+	switch provider {
+	case "google":
+		oneDriveScopeSelect.Hide()
+	case "onedrive":
+		driveScopeSelect.Hide()
+	default:
+		driveScopeSelect.Hide()
+		oneDriveScopeSelect.Hide()
 	}
 
-	loadFiles := func() {
+	updateFolderBar := func() {
+		lblText := ui.tr("Thư mục: My Drive", "Folder: My Drive")
+		if provider == "dropbox" {
+			lblText = fmt.Sprintf("%s: %s", ui.tr("Thư mục", "Folder"), curFolder)
+		} else if curFolder == "sharedWithMe" {
+			lblText = ui.tr("Chế độ: Được chia sẻ với tôi (Shared with me)", "View: Shared with me")
+		} else if len(folderStack) > 0 {
+			var names []string
+			for _, c := range folderStack {
+				if c.label != "" {
+					names = append(names, c.label)
+				}
+			}
+			lblText = ui.tr("Thư mục: ", "Folder: ") + strings.Join(names, " › ")
+		}
+		folderLbl.Text = lblText
+		folderLbl.Refresh()
+		if upBtn != nil {
+			if len(folderStack) == 0 {
+				upBtn.Disable()
+			} else {
+				upBtn.Enable()
+			}
+		}
+	}
+
+	loadFiles = func() {
 		snap, err := ui.store.Snapshot()
 		if err != nil {
 			return
@@ -156,11 +252,18 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 		if auth.ClientID != "" && clientEntry.Text == "" {
 			clientEntry.SetText(auth.ClientID)
 		}
+		if provider == "google" {
+			if mode := auth.Extra["scope_mode"]; mode != "" {
+				// preserve saved scope_mode hint if set
+				_ = mode
+			}
+		}
 		if auth.AccessToken == "" && auth.Endpoint == "" {
 			statusText.Text = ui.tr("Chưa kết nối", "Disconnected")
 			statusText.Refresh()
 			authInputsBox.Show()
 			disconnectBtn.Hide()
+			stealthBanner.Hide()
 			entries = nil
 			renderCloud()
 			return
@@ -169,7 +272,9 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 		statusText.Refresh()
 		authInputsBox.Hide()
 		disconnectBtn.Show()
+		updateFolderBar()
 		searchQ := ui.searchQuery
+		folderTarget := curFolder
 		go func() {
 			refreshed, rErr := ui.freshCloudAuth(context.Background(), provider)
 			if rErr != nil {
@@ -180,7 +285,7 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 				})
 				return
 			}
-			list, lErr := b.List(context.Background(), refreshed, "", searchQ)
+			list, lErr := b.List(context.Background(), refreshed, folderTarget, searchQ)
 			fyne.Do(func() {
 				if lErr != nil {
 					statusText.Text = ui.tr("Lỗi đồng bộ", "Sync Error")
@@ -191,6 +296,21 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 				statusText.Text = ui.tr("Đã kết nối (Token mã hóa trong Vault)", "Connected (Encrypted in Vault)")
 				statusText.Refresh()
 				entries = list
+				stealthEntry = nil
+				for i := range entries {
+					if entries[i].Name == app.StealthIndexFilename || entries[i].Name == ".keynix-index.pgp" {
+						stealthEntry = &entries[i]
+						break
+					}
+				}
+				if stealthEntry != nil {
+					stealthBanner.Show()
+				} else {
+					stealthBanner.Hide()
+				}
+				if topBar != nil {
+					topBar.Refresh()
+				}
 				renderCloud()
 			})
 		}()
@@ -202,8 +322,11 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 			return
 		}
 		scopeMode := ""
-		if provider == "google" && driveScopeCheck.Checked {
-			scopeMode = "drive.file"
+		switch provider {
+		case "google":
+			scopeMode = driveScopeValue()
+		case "onedrive":
+			scopeMode = oneDriveScopeValue()
 		}
 		_ = ui.store.Update(func(d *vault.VaultData) error {
 			cur := d.CloudAuth.GetBackendAuth(provider)
@@ -257,23 +380,63 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 	})
 
 	disconnectBtn.OnTapped = func() {
-		_ = ui.store.Update(func(d *vault.VaultData) error {
-			cur := d.CloudAuth.GetBackendAuth(provider)
-			cur.AccessToken = ""
-			cur.RefreshToken = ""
-			cur.Endpoint = ""
-			d.CloudAuth.SetBackendAuth(provider, cur)
-			return nil
+		msg := fmt.Sprintf(
+			ui.tr("Ngắt kết nối %s và xóa token đăng nhập đã lưu khỏi vault?", "Disconnect %s and remove its saved tokens from your vault?"),
+			desc.DisplayName,
+		)
+		ui.confirmDanger(ui.tr("Ngắt kết nối Cloud?", "Disconnect Cloud Account?"), msg, ui.tr("Ngắt kết nối", "Disconnect"), func() {
+			_ = ui.store.Update(func(d *vault.VaultData) error {
+				cur := d.CloudAuth.GetBackendAuth(provider)
+				cur.AccessToken = ""
+				cur.RefreshToken = ""
+				cur.Endpoint = ""
+				d.CloudAuth.SetBackendAuth(provider, cur)
+				return nil
+			})
+			entries = nil
+			ui.refreshAll()
+			loadFiles()
 		})
-		entries = nil
-		ui.refreshAll()
-		loadFiles()
 	}
 
 	authInputsBox.Objects = []fyne.CanvasObject{
 		container.NewGridWithColumns(2, clientEntry, tokenEntry),
-		driveScopeCheck,
+		driveScopeSelect,
+		oneDriveScopeSelect,
 		container.NewHBox(oauthBtn, saveTokBtn),
+	}
+
+	upBtn = widget.NewButtonWithIcon("", theme.NavigateBackIcon(), func() {
+		if len(folderStack) == 0 {
+			return
+		}
+		prev := folderStack[len(folderStack)-1]
+		folderStack = folderStack[:len(folderStack)-1]
+		curFolder = prev.id
+		loadFiles()
+	})
+	upBtn.Importance = widget.LowImportance
+	upBtn.Disable()
+
+	myFilesBtn := widget.NewButton(ui.tr("My Drive / Gốc", "My Files"), func() {
+		folderStack = nil
+		if provider == "dropbox" {
+			curFolder = "/"
+		} else {
+			curFolder = ""
+		}
+		loadFiles()
+	})
+	myFilesBtn.Importance = widget.LowImportance
+
+	sharedBtn := widget.NewButton(ui.tr("Được chia sẻ với tôi", "Shared with me"), func() {
+		folderStack = nil
+		curFolder = "sharedWithMe"
+		loadFiles()
+	})
+	sharedBtn.Importance = widget.LowImportance
+	if provider != "google" && provider != "onedrive" {
+		sharedBtn.Hide()
 	}
 
 	refreshBtn := widget.NewButtonWithIcon(ui.tr("Làm mới", "Refresh"), theme.ViewRefreshIcon(), loadFiles)
@@ -294,13 +457,21 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 
 	viewToggle, syncViewToggle := ui.makeViewModeToggle(renderCloud)
 
-	topBar := container.NewVBox(
+	navRow := container.NewBorder(
+		nil, nil,
+		container.NewHBox(upBtn, myFilesBtn, sharedBtn),
+		folderLbl,
+	)
+
+	topBar = container.NewVBox(
 		container.NewBorder(
 			nil, nil,
 			container.NewHBox(ui.makeHeading(desc.DisplayName, 16), statusText),
 			container.NewHBox(refreshBtn, uploadBtn, disconnectBtn, viewToggle),
 		),
+		navRow,
 		authInputsBox,
+		stealthBanner,
 		widget.NewSeparator(),
 	)
 
@@ -311,5 +482,16 @@ func (ui *AppUI) buildCloudProviderView(b cloud.StorageBackend) (func(), fyne.Ca
 		}
 	})
 
-	return loadFiles, container.NewBorder(topBar, nil, nil, nil, contentHolder)
+	openFolderFn := func(folderID, label string) {
+		if folderID == "" || folderID == "root" {
+			folderStack = nil
+			curFolder = ""
+		} else {
+			folderStack = append(folderStack, cloudCrumb{id: curFolder, label: label})
+			curFolder = folderID
+		}
+		loadFiles()
+	}
+
+	return loadFiles, openFolderFn, container.NewBorder(topBar, nil, nil, nil, contentHolder)
 }

@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/keyscan"
 	"github.com/keynix-app/keynix/internal/pgp"
 	"github.com/keynix-app/keynix/internal/update"
@@ -71,6 +72,22 @@ func TestDocScreenshots(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(home, "Documents", "alice.asc"), []byte(keys[0].PublicKeyArmored), 0o644)
 
+	// Throwaway shared read-only mount folder demonstrating Stealth Share + Partner key detection.
+	partnerKey, err := pgp.GenerateKeyPair("Partner Finance", "finance-partner@example.org", "", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedMount := filepath.Join(t.TempDir(), "finance-nfs-ro")
+	_ = os.MkdirAll(sharedMount, 0o755)
+	_ = os.WriteFile(filepath.Join(sharedMount, "finance-partner.pub.asc"), []byte(partnerKey.PublicKeyArmored), 0o644)
+	_ = os.WriteFile(filepath.Join(sharedMount, "a9f4c21e88b019cd4f22a81103bb17e1.knx"), []byte("opaque-knx-blob-1"), 0o644)
+	_ = os.WriteFile(filepath.Join(sharedMount, "7c31b004de2198a7c1093e4412aa08f0.knx"), []byte("opaque-knx-blob-2"), 0o644)
+	_ = os.WriteFile(filepath.Join(sharedMount, app.StealthIndexFilename), []byte("-----BEGIN PGP MESSAGE-----\nstealth-index\n-----END PGP MESSAGE-----\n"), 0o644)
+	if os.Geteuid() != 0 {
+		_ = os.Chmod(sharedMount, 0o555)
+		t.Cleanup(func() { _ = os.Chmod(sharedMount, 0o755) })
+	}
+
 	type shot struct {
 		name, lang, variant, nav string
 		after                    func(ui *AppUI)
@@ -111,8 +128,17 @@ func TestDocScreenshots(t *testing.T) {
 		{"keyring-vi-dark", "vi", "dark", "keyring", func(ui *AppUI) { ui.selectKeyInspector(keys[1]) }},
 		{"home-en-light", "en", "light", "home", nil},
 		{"local-en-light", "en", "light", "local", nil},
+		{"shared-nfs-en-light", "en", "light", "local", func(ui *AppUI) {
+			if ui.refreshLocal != nil {
+				ui.refreshLocal(sharedMount)
+			}
+		}},
 		{"notepad-en-light", "en", "light", "notepad", nil},
 		{"settings-en-light", "en", "light", "keyring", func(ui *AppUI) { ui.showSettingsDialog() }},
+		{"settings-recovery-vi-light", "vi", "light", "keyring", func(ui *AppUI) {
+			ui.showSettingsDialog()
+			selectOverlayTab(ui, 3)
+		}},
 		{"keyscan-en-light", "en", "light", "keyring", func(ui *AppUI) {
 			ui.showKeyScanDialog(keyscan.Result{Keys: []keyscan.Found{
 				{Key: keys[2], Origin: keyscan.OriginGnuPG, Path: "/usr/bin/gpg", GnuPGSecret: true},
@@ -138,6 +164,7 @@ func TestDocScreenshots(t *testing.T) {
 			variant := sh.variant
 			_ = store.Update(func(d *vault.VaultData) error {
 				d.Settings.Language, d.Settings.Theme = lang, variant
+				d.Settings.TrustedSharedDirs = []string{sharedMount}
 				return nil
 			})
 			if err := store.UpsertKeys(keys[:2]); err != nil {

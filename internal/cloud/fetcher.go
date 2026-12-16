@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -136,6 +137,20 @@ func NormalizeShareLink(rawURL string) (NormalizedLink, error) {
 		return NormalizedLink{
 			Provider:    "dropbox",
 			DownloadURL: u.String(),
+		}, nil
+	}
+
+	if host == "1drv.ms" || host == "onedrive.live.com" || strings.HasSuffix(host, ".sharepoint.com") {
+		dlURL := u.String()
+		if host == "onedrive.live.com" {
+			q := u.Query()
+			q.Set("download", "1")
+			u.RawQuery = q.Encode()
+			dlURL = u.String()
+		}
+		return NormalizedLink{
+			Provider:    "onedrive",
+			DownloadURL: dlURL,
 		}, nil
 	}
 
@@ -382,56 +397,203 @@ func isHexLen(s string, minLen, maxLen int) bool {
 	return true
 }
 
-// Safe Local Filesystem Helpers (restricted to User Home Directory)
+// Safe Local Filesystem Helpers (Home Directory + Trusted Shared Mount Allowlist)
 
-func ResolveSafeLocalPath(targetPath string) (string, error) {
+type LocalBrowseResult struct {
+	CurrentPath      string       `json:"currentPath"`
+	ParentPath       string       `json:"parentPath"`
+	Items            []LocalEntry `json:"items"`
+	Writable         bool         `json:"writable"`
+	IsSharedMount    bool         `json:"isSharedMount"`
+	MountRoot        string       `json:"mountRoot,omitempty"`
+	PartnerKeys      []LocalEntry `json:"partnerKeys,omitempty"`
+	StealthIndexPath string       `json:"stealthIndexPath,omitempty"`
+}
+
+func isWithinRoot(path, root string) bool {
+	if path == root {
+		return true
+	}
+	sep := string(filepath.Separator)
+	if strings.HasSuffix(root, sep) {
+		return strings.HasPrefix(path, root)
+	}
+	return strings.HasPrefix(path, root+sep)
+}
+
+func resolveLocalPathWithRoot(targetPath string, extraRoots []string) (resolved, matchedRoot string, isExtra bool, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	homeAbs, err := filepath.Abs(home)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	if strings.TrimSpace(targetPath) == "" {
-		return homeAbs, nil
+		return homeAbs, homeAbs, false, nil
 	}
-	resolved, err := filepath.Abs(targetPath)
+	resolved, err = filepath.Abs(targetPath)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
-	if resolved != homeAbs && !strings.HasPrefix(resolved, homeAbs+string(filepath.Separator)) {
-		return "", errors.New("for safety, local companion access is restricted to your home directory")
+
+	if isWithinRoot(resolved, homeAbs) {
+		matchedRoot = homeAbs
+	} else {
+		for _, r := range extraRoots {
+			r = strings.TrimSpace(r)
+			if r == "" {
+				continue
+			}
+			rAbs, aErr := filepath.Abs(r)
+			if aErr != nil {
+				continue
+			}
+			if isWithinRoot(resolved, rAbs) && len(rAbs) > len(matchedRoot) {
+				matchedRoot = rAbs
+				isExtra = true
+			}
+		}
 	}
-	return resolved, nil
+	if matchedRoot == "" {
+		return "", "", false, errors.New("for safety, local companion access is restricted to your home directory or trusted shared folders")
+	}
+
+	// Prevent escaping the allowed root via an intermediate symlink directory.
+	if realTarget, rErr := filepath.EvalSymlinks(resolved); rErr == nil {
+		realRoot, rootErr := filepath.EvalSymlinks(matchedRoot)
+		if rootErr != nil {
+			realRoot = matchedRoot
+		}
+		if !isWithinRoot(realTarget, realRoot) {
+			return "", "", false, errors.New("symbolic link escapes allowed directory root")
+		}
+	}
+	return resolved, matchedRoot, isExtra, nil
 }
 
+// ResolveSafeLocalPath resolves targetPath inside the user's home directory.
+func ResolveSafeLocalPath(targetPath string) (string, error) {
+	resolved, _, _, err := resolveLocalPathWithRoot(targetPath, nil)
+	return resolved, err
+}
+
+// ResolveSafeLocalPathWithRoots resolves targetPath inside the user's home
+// directory or any explicitly trusted shared mount root.
+func ResolveSafeLocalPathWithRoots(targetPath string, extraRoots []string) (string, error) {
+	resolved, _, _, err := resolveLocalPathWithRoot(targetPath, extraRoots)
+	return resolved, err
+}
+
+func looksLikePublicKeyFile(p string) bool {
+	info, err := os.Lstat(p)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 2<<20 {
+		return false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 4096)
+	n, _ := io.ReadFull(f, buf)
+	if n == 0 {
+		return false
+	}
+	return bytes.Contains(buf[:n], []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----"))
+}
+
+// BrowseLocal lists a directory restricted to the user's home directory.
 func BrowseLocal(dirPath string) (currentPath, parentPath string, items []LocalEntry, err error) {
-	resolved, err := ResolveSafeLocalPath(dirPath)
+	res, err := BrowseLocalWithRoots(dirPath, nil)
 	if err != nil {
 		return "", "", nil, err
+	}
+	return res.CurrentPath, res.ParentPath, res.Items, nil
+}
+
+// BrowseLocalWithRoots lists a directory under $HOME or an allowlisted shared
+// mount root, checks writability (detecting read-only NFS/SMB mounts), and
+// discovers partner .pub.asc / _TEAM_KEYS/*.asc files in the directory.
+func BrowseLocalWithRoots(dirPath string, extraRoots []string) (LocalBrowseResult, error) {
+	resolved, matchedRoot, isExtra, err := resolveLocalPathWithRoot(dirPath, extraRoots)
+	if err != nil {
+		return LocalBrowseResult{}, err
 	}
 	entries, err := os.ReadDir(resolved)
 	if err != nil {
-		return "", "", nil, err
+		return LocalBrowseResult{}, err
 	}
-	items = make([]LocalEntry, 0, len(entries))
+	items := make([]LocalEntry, 0, len(entries))
+	var partnerKeys []LocalEntry
+	var stealthIndexPath string
 	for _, ent := range entries {
-		if strings.HasPrefix(ent.Name(), ".") {
+		name := ent.Name()
+		full := filepath.Join(resolved, name)
+		if (name == "_keynix_index.pgp" || name == ".keynix-index.pgp") && !ent.IsDir() && ent.Type()&os.ModeSymlink == 0 {
+			if stealthIndexPath == "" || name == "_keynix_index.pgp" {
+				stealthIndexPath = full
+			}
+		}
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if ent.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		info, err := ent.Info()
 		if err != nil {
 			continue
 		}
-		items = append(items, LocalEntry{
-			Name:         ent.Name(),
-			Path:         filepath.Join(resolved, ent.Name()),
+		entry := LocalEntry{
+			Name:         name,
+			Path:         full,
 			IsDirectory:  ent.IsDir(),
 			Size:         info.Size(),
 			ModifiedTime: info.ModTime().UTC().Format(time.RFC3339),
-		})
+		}
+		items = append(items, entry)
+
+		lower := strings.ToLower(name)
+		if !ent.IsDir() && (strings.HasSuffix(lower, ".pub.asc") || strings.HasSuffix(lower, "-pub.asc")) && len(partnerKeys) < 20 {
+			if looksLikePublicKeyFile(full) {
+				partnerKeys = append(partnerKeys, entry)
+			}
+		}
 	}
+
+	// Check optional _TEAM_KEYS directory inside the active shared/local folder.
+	teamKeysDir := filepath.Join(resolved, "_TEAM_KEYS")
+	if tkInfo, tkErr := os.Lstat(teamKeysDir); tkErr == nil && tkInfo.Mode()&os.ModeSymlink == 0 && tkInfo.IsDir() {
+		if tkEntries, rdErr := os.ReadDir(teamKeysDir); rdErr == nil {
+			for _, tk := range tkEntries {
+				if len(partnerKeys) >= 20 {
+					break
+				}
+				if tk.IsDir() || tk.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				lower := strings.ToLower(tk.Name())
+				if !strings.HasSuffix(lower, ".asc") || strings.HasSuffix(lower, ".sig.asc") {
+					continue
+				}
+				full := filepath.Join(teamKeysDir, tk.Name())
+				if looksLikePublicKeyFile(full) {
+					if info, iErr := tk.Info(); iErr == nil {
+						partnerKeys = append(partnerKeys, LocalEntry{
+							Name:         filepath.Join("_TEAM_KEYS", tk.Name()),
+							Path:         full,
+							IsDirectory:  false,
+							Size:         info.Size(),
+							ModifiedTime: info.ModTime().UTC().Format(time.RFC3339),
+						})
+					}
+				}
+			}
+		}
+	}
+
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].IsDirectory != items[j].IsDirectory {
 			return items[i].IsDirectory
@@ -441,7 +603,68 @@ func BrowseLocal(dirPath string) (currentPath, parentPath string, items []LocalE
 	if len(items) > 500 {
 		items = items[:500]
 	}
-	return resolved, filepath.Dir(resolved), items, nil
+
+	parent := filepath.Dir(resolved)
+	if isExtra && resolved == matchedRoot {
+		parent = ""
+	}
+	res := LocalBrowseResult{
+		CurrentPath:      resolved,
+		ParentPath:       parent,
+		Items:            items,
+		Writable:         fsutil.IsDirWritable(resolved),
+		IsSharedMount:    isExtra,
+		PartnerKeys:      partnerKeys,
+		StealthIndexPath: stealthIndexPath,
+	}
+	if isExtra {
+		res.MountRoot = matchedRoot
+	}
+	return res, nil
+}
+
+// ComputeDirFingerprint computes a lightweight metadata fingerprint of dirPath
+// (and optional _TEAM_KEYS subdirectory) for NFS/SMB-safe directory polling without
+// opening file contents.
+func ComputeDirFingerprint(dirPath string, extraRoots []string) (string, error) {
+	resolved, _, _, err := resolveLocalPathWithRoot(dirPath, extraRoots)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(resolved)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, ent := range entries {
+		name := ent.Name()
+		isStealth := name == "_keynix_index.pgp" || name == ".keynix-index.pgp"
+		if !isStealth && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		info, iErr := ent.Info()
+		if iErr != nil {
+			continue
+		}
+		fmt.Fprintf(h, "%s|%v|%d|%d\n", name, ent.IsDir(), info.Size(), info.ModTime().UnixNano())
+	}
+	teamDir := filepath.Join(resolved, "_TEAM_KEYS")
+	if tkInfo, tkErr := os.Lstat(teamDir); tkErr == nil && tkInfo.Mode()&os.ModeSymlink == 0 && tkInfo.IsDir() {
+		if tkEntries, rdErr := os.ReadDir(teamDir); rdErr == nil {
+			for _, tk := range tkEntries {
+				if tk.IsDir() || tk.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				if info, iErr := tk.Info(); iErr == nil {
+					fmt.Fprintf(h, "_TEAM_KEYS/%s|%d|%d\n", tk.Name(), info.Size(), info.ModTime().UnixNano())
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func ShredLocalFile(filePath string) error {

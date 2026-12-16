@@ -17,7 +17,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="Giấy phép: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Go" src="https://img.shields.io/badge/go-1.26-00ADD8">
-  <img alt="Phiên bản" src="https://img.shields.io/badge/version-2.3.3-informational">
+  <img alt="Phiên bản" src="https://img.shields.io/badge/version-2.4.0-informational">
   <img alt="Nền tảng" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey">
 </p>
 
@@ -38,19 +38,29 @@ thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) �
 </p>
 
 <details>
-<summary>Xem thêm ảnh chụp (Mở khóa, FIDO2 2FA, Notepad, Cài đặt)</summary>
+<summary>Xem thêm ảnh chụp (NFS Read-Only &amp; Stealth, Khôi phục Vault, Mở khóa, FIDO2 2FA, Notepad)</summary>
 <br>
 <table>
+  <tr>
+    <td><img src="docs/assets/screens/shared-nfs-en-light.png" alt="Thư mục chia sẻ NFS RO &amp; Stealth Share"><br><sub><b>NFS Chỉ Đọc (RO) &amp; Stealth Share</b></sub></td>
+    <td><img src="docs/assets/screens/settings-recovery-vi-light.png" alt="Cài đặt Bảo mật &amp; Mã khôi phục"><br><sub><b>Bảo mật &amp; Mã khôi phục Vault</b></sub></td>
+  </tr>
   <tr>
     <td><img src="docs/assets/screens/gate-unlock-vi-light.png" alt="Màn hình mở khóa"><br><sub><b>Mở khóa / Tạo Vault</b></sub></td>
     <td><img src="docs/assets/screens/gate-fido2-vi-light.png" alt="Mở khóa FIDO2 2FA"><br><sub><b>2FA Phần cứng FIDO2</b></sub></td>
   </tr>
   <tr>
     <td><img src="docs/assets/screens/notepad-en-light.png" alt="Notepad mã hóa"><br><sub><b>Notepad Mã hóa</b></sub></td>
-    <td><img src="docs/assets/screens/settings-en-light.png" alt="Cài đặt &amp; Bảo mật"><br><sub><b>Cài đặt &amp; Bảo mật</b></sub></td>
+    <td><img src="docs/assets/screens/settings-en-light.png" alt="Cài đặt &amp; Bảo mật"><br><sub><b>Cài đặt</b></sub></td>
   </tr>
 </table>
 </details>
+
+## Kiến trúc Zero-Server 2 phía (Drive · OneDrive · NFS RO)
+
+<p align="center">
+  <img src="docs/assets/zero-server-star.svg" width="880" alt="Mạng hình sao Zero-Server của Keynix qua Google Drive, OneDrive và NFS Read-Only">
+</p>
 
 ## Tính năng
 
@@ -58,9 +68,10 @@ thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) �
 |---|---|
 | **OpenPGP** | Tạo khóa Ed25519/Curve25519 (mặc định), RSA-2048 hoặc RSA-4096; nhập/xuất khóa armored; mã hóa, giải mã và ký/xác minh tách rời dạng streaming; cleartext và passphrase; tự chặn khóa đã thu hồi, hết hạn hoặc không tin cậy (`never`). Dựa trên [`ProtonMail/go-crypto`](https://github.com/ProtonMail/go-crypto). |
 | **Vault mã hóa** | Kho khóa, nhật ký kiểm toán, cài đặt và token cloud nằm trong một tệp: AES-256-GCM (gắn kết AAD) + Argon2id (t=3, m=64 MiB, p=4). Ghi nguyên tử an toàn (`0600`), tự khóa sau 10 phút không dùng. |
-| **2FA phần cứng** | Yếu tố thứ hai FIDO2 `hmac-secret` trộn qua HKDF-SHA256, kèm **Mã khôi phục** 160 bit (`KNX-XXXX-…`) tự xoay DEK vault khi mất khóa. Muốn tắt 2FA phải nhập mật khẩu *và* chạm khóa. |
-| **Cloud** | Google Drive và Dropbox qua OAuth loopback RFC 8252 + PKCE (truyền tải streaming với giới hạn 50 MB và retry tự động). Duyệt, giải mã, sửa rồi *Encrypt Back về nguồn* sau khi xác nhận người nhận. |
-| **Link chia sẻ** | Tải tệp mã hóa từ link Google Drive / Dropbox / GitHub / HTTPS (chỉ http/https, chặn mạng nội bộ, tối đa 50 MB). Tra cứu và đăng public key lên `keys.openpgp.org`. |
+| **2FA phần cứng & Khôi phục** | Yếu tố thứ hai FIDO2 `hmac-secret` trộn qua HKDF-SHA256, kèm **Mã khôi phục** dùng 1 lần (`KNX-XXXX-…`) tùy chọn cho cả Vault FIDO2 lẫn Vault chỉ dùng mật khẩu (tự xoay DEK khi khôi phục, bật/tắt/xoay được trong Cài đặt). |
+| **Cloud (Google Drive, OneDrive, Dropbox)** | OAuth2 PKCE loopback trên Google Drive (`drive.file` / `drive.readonly` / `drive`), OneDrive / SharePoint (MS Graph chunked upload & `Shared with me`) và Dropbox. Hỗ trợ duyệt thư mục con, tab `Được chia sẻ với tôi`, chia sẻ đích danh theo email & thu hồi quyền, và cảnh báo **Xung đột SHA-256** trước khi `Encrypt Back`. |
+| **Thư mục NFS/SMB (RO) & Chế độ Stealth** | Cho phép gắn thư mục chia sẻ ngoài `$HOME` trong allowlist (vẫn chặn symlink `Lstat` / `EvalSymlinks`), tự nhận diện quyền `CHỈ ĐỌC (RO)`, tự làm mới file mới trên NFS qua watcher định kỳ và tự chuyển đích giải mã sang `LocalInboxDir`; tự phát hiện `.pub.asc` / `_TEAM_KEYS` đối tác kèm kiểm tra Fingerprint; tùy chọn **Stealth Share** (`<uuid>.knx` + `_keynix_index.pgp`) ẩn tên tệp thật & kiểm tra SHA-256 trên Drive, OneDrive và NFS. |
+| **Link chia sẻ** | Tải tệp mã hóa từ link Google Drive, OneDrive / SharePoint (`1drv.ms`, `sharepoint.com`), Dropbox, GitHub hoặc HTTPS (chặn mạng nội bộ); khi đã OAuth Drive/OneDrive hỗ trợ stream tới 512 MB và mở thẳng thư mục chia sẻ. |
 | **Ghi tệp an toàn** | Tên tệp do người gửi hoặc máy chủ đặt chỉ được giữ phần tên trần; tệp giải mã không bao giờ ghi đè tệp có sẵn. Giới hạn giải nén 512 MB. |
 | **Không gian làm việc** | Trình duyệt tệp, bảng chi tiết, mục đồng bộ (giải mã trong vault) có theo dõi chỉnh sửa, notepad mã hóa, lưu tạm passphrase (mặc định 15 phút), tự xóa clipboard (mặc định 45 giây). |
 | **Tìm khóa có sẵn** | Sau khi mở khóa, Keynix tìm các khóa đã có trên máy (keyring GnuPG và file `.asc/.gpg/.pgp/.key/.pub` trong thư mục home) trên Linux, macOS và Windows, rồi hỏi trước khi nhập. Khóa bí mật trong GnuPG chỉ được xuất sau khi bạn xác nhận, qua hộp thoại passphrase của chính gpg. |
@@ -75,7 +86,7 @@ thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) �
 
 ```bash
 make deb
-sudo dpkg -i dist/keynix_2.3.3_amd64.deb
+sudo dpkg -i dist/keynix_2.4.0_amd64.deb
 ```
 
 Gói cài `/usr/bin/keynix`, mục `.desktop`, icon và udev rules (`70-keynix-fido.rules`) để dùng khóa
@@ -130,7 +141,8 @@ keynix decrypt --in F [--pass P]       Giải mã tệp
 keynix sign --in F --key ID [--pass P] Tạo chữ ký tách rời (.sig.asc)
 keynix verify --in F --sig S           Xác minh chữ ký tách rời
 keynix fetch-link --url URL [--out F]  Tải tệp từ Google Drive / Dropbox / URL
-keynix recover --code C                Khôi phục vault khi mất khóa FIDO2
+keynix recover --code C                Khôi phục vault khi mất khóa FIDO2 hoặc quên mật khẩu
+keynix recovery-key [--disable]        Tạo/xoay hoặc hủy Mã khôi phục vault
 keynix version                         Hiện phiên bản
 keynix check-update                    Kiểm tra bản mới trên GitHub
 ```
@@ -152,11 +164,11 @@ nhiều khóa sẽ báo lỗi. Khi không có `--out`, tệp đầu ra không ba
 
 ```text
 cmd/keynix/          Điểm vào CLI; mở GUI khi không có lệnh con
-internal/app/        Use-case dùng chung (streaming encrypt/decrypt, sign/verify, cloud)
-internal/pgp/        Thao tác OpenPGP (tạo khóa, streaming mã hóa/giải mã, ký/xác minh)
-internal/vault/      Vault mã hóa: Argon2id, AES-256-GCM, key slot, lưu tạm passphrase, tự khóa
+internal/app/        Use-case dùng chung (streaming encrypt/decrypt, Stealth share, kiểm tra xung đột)
+internal/pgp/        Thao tác OpenPGP (tạo khóa, streaming mã hóa/giải mã, đánh giá tin cậy chữ ký)
+internal/vault/      Vault mã hóa: Argon2id, AES-256-GCM, password/hardware/recovery slot, passphrase cache
 internal/hwkey/      Đăng ký/dẫn xuất FIDO2 hmac-secret, mã khôi phục
-internal/cloud/      Registry kho lưu trữ, Google Drive/Dropbox, OAuth, tải link
+internal/cloud/      Registry kho lưu trữ (Google Drive, OneDrive, Dropbox), OAuth, NFS/tải link
 internal/fsutil/     Tên tệp an toàn, ghi không ghi đè và ghi nguyên tử
 internal/i18n/       Chọn ngôn ngữ và dịch thông báo lỗi
 internal/keyscan/    Tìm khóa có sẵn trên máy (GnuPG, file khóa)

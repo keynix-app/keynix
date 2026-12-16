@@ -279,3 +279,186 @@ func TestCloudTransientRetryBehavior(t *testing.T) {
 		t.Fatalf("expected POST not to retry, attempts=%d err=%v", postAttempts, err)
 	}
 }
+
+func TestGoogleDriveTwoSidedMockHTTP(t *testing.T) {
+	var seenSharedQuery, seenPermEmail, seenRevoked bool
+	withMockCloudTransport(t, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/drive/v3/files"):
+			q := r.URL.Query().Get("q")
+			if strings.Contains(q, "sharedWithMe = true") {
+				seenSharedQuery = true
+			}
+			return jsonResponse(http.StatusOK, map[string]any{
+				"files": []map[string]any{
+					{
+						"id":           "shared-1",
+						"name":         "budget.pdf.pgp",
+						"size":         "1024",
+						"shared":       true,
+						"capabilities": map[string]bool{"canEdit": false},
+					},
+				},
+			}), nil
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files/shared-1" && r.URL.Query().Get("alt") != "media":
+			return jsonResponse(http.StatusOK, map[string]any{
+				"id":           "shared-1",
+				"name":         "budget.pdf.pgp",
+				"size":         "1024",
+				"shared":       true,
+				"capabilities": map[string]bool{"canEdit": false},
+			}), nil
+		case r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files":
+			return jsonResponse(http.StatusOK, map[string]string{"id": "folder-99"}), nil
+		case r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files/shared-1/permissions":
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "bob@example.com") {
+				seenPermEmail = true
+			}
+			return jsonResponse(http.StatusOK, map[string]string{"id": "perm-bob"}), nil
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files/shared-1/permissions":
+			return jsonResponse(http.StatusOK, map[string]any{
+				"permissions": []map[string]string{
+					{"id": "perm-bob", "type": "user", "role": "reader", "emailAddress": "bob@example.com"},
+				},
+			}), nil
+		case r.Method == http.MethodDelete && r.URL.Path == "/drive/v3/files/shared-1/permissions/perm-bob":
+			seenRevoked = true
+			return jsonResponse(http.StatusNoContent, ""), nil
+		default:
+			return jsonResponse(http.StatusNotFound, map[string]string{"error": "unexpected"}), nil
+		}
+	})
+
+	ctx := context.Background()
+	files, err := ListGoogleDriveFiles(ctx, "tok", "sharedWithMe", "")
+	if err != nil || !seenSharedQuery || len(files) != 1 || files[0].CanEdit == nil || *files[0].CanEdit {
+		t.Fatalf("expected sharedWithMe RO entry, err=%v files=%+v", err, files)
+	}
+	meta, err := GetGoogleDriveFileMeta(ctx, "tok", "shared-1")
+	if err != nil || meta.Name != "budget.pdf.pgp" || meta.CanEdit == nil || *meta.CanEdit {
+		t.Fatalf("unexpected GetGoogleDriveFileMeta: err=%v meta=%+v", err, meta)
+	}
+	fid, err := CreateGoogleDriveFolder(ctx, "tok", "Stealth Drop", "root")
+	if err != nil || fid != "folder-99" {
+		t.Fatalf("CreateGoogleDriveFolder failed: fid=%q err=%v", fid, err)
+	}
+	if _, err := ShareGoogleDriveFileWithUser(ctx, "tok", "shared-1", "bob@example.com", "reader"); err != nil || !seenPermEmail {
+		t.Fatalf("ShareGoogleDriveFileWithUser failed: err=%v seen=%v", err, seenPermEmail)
+	}
+	perms, err := ListGoogleDrivePermissions(ctx, "tok", "shared-1")
+	if err != nil || len(perms) != 1 || perms[0].ID != "perm-bob" {
+		t.Fatalf("ListGoogleDrivePermissions failed: err=%v perms=%+v", err, perms)
+	}
+	if err := RevokeGoogleDrivePermission(ctx, "tok", "shared-1", "perm-bob"); err != nil || !seenRevoked {
+		t.Fatalf("RevokeGoogleDrivePermission failed: err=%v revoked=%v", err, seenRevoked)
+	}
+}
+
+func TestOneDriveBackendMockHTTP(t *testing.T) {
+	prevSimpleMax := oneDriveSimpleUploadMaxSize
+	prevChunk := oneDriveUploadChunkSize
+	oneDriveSimpleUploadMaxSize = 10
+	oneDriveUploadChunkSize = 8
+	t.Cleanup(func() {
+		oneDriveSimpleUploadMaxSize = prevSimpleMax
+		oneDriveUploadChunkSize = prevChunk
+	})
+
+	chunkCount := 0
+	var revoked, orgFallback bool
+	withMockCloudTransport(t, func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/sharedWithMe":
+			return jsonResponse(http.StatusOK, map[string]any{
+				"value": []map[string]any{
+					{
+						"id":   "local-alias",
+						"name": "report.pdf.pgp",
+						"remoteItem": map[string]any{
+							"id":   "od-item-1",
+							"name": "report.pdf.pgp",
+							"size": 512,
+							"parentReference": map[string]string{
+								"driveId": "drv-99",
+							},
+						},
+					},
+				},
+			}), nil
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1.0/shares/u!"):
+			return jsonResponse(http.StatusOK, map[string]any{"id": "share-item-1", "name": "shared.pgp", "size": 256}), nil
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/drives/drv-99/items/od-item-1/content":
+			return jsonResponse(http.StatusOK, "onedrive-ciphertext"), nil
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/small.pgp:/content"):
+			return jsonResponse(http.StatusOK, map[string]any{"id": "od-small-id"}), nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/large.pgp:/createUploadSession"):
+			return jsonResponse(http.StatusOK, map[string]string{"uploadUrl": "https://upload.example.invalid/session-1"}), nil
+		case r.Method == http.MethodPut && r.URL.Host == "upload.example.invalid":
+			chunkCount++
+			if chunkCount == 2 {
+				return jsonResponse(http.StatusCreated, map[string]any{"id": "od-chunked-id"}), nil
+			}
+			return jsonResponse(http.StatusAccepted, "{}"), nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/createLink"):
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"anonymous"`) {
+				return jsonResponse(http.StatusForbidden, map[string]any{"error": map[string]string{"message": "anonymous disabled"}}), nil
+			}
+			orgFallback = true
+			return jsonResponse(http.StatusOK, map[string]any{"link": map[string]string{"webUrl": "https://onedrive.live.com/org-link"}}), nil
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/invite"):
+			return jsonResponse(http.StatusOK, map[string]any{"value": []map[string]any{{"link": map[string]string{"webUrl": "https://1drv.ms/invited"}}}}), nil
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/permissions"):
+			return jsonResponse(http.StatusOK, map[string]any{
+				"value": []map[string]any{{"id": "od-perm-1", "roles": []string{"read"}, "grantedToV2": map[string]any{"user": map[string]string{"email": "bob@contoso.com"}}}},
+			}), nil
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/permissions/od-perm-1"):
+			revoked = true
+			return jsonResponse(http.StatusNoContent, ""), nil
+		default:
+			return jsonResponse(http.StatusNotFound, map[string]string{"error": "unexpected"}), nil
+		}
+	})
+
+	ctx := context.Background()
+	od, ok := GetBackend("onedrive")
+	if !ok {
+		t.Fatal("missing onedrive backend")
+	}
+	auth := BackendAuth{AccessToken: "od-tok"}
+
+	shared, err := od.List(ctx, auth, "sharedWithMe", "")
+	if err != nil || len(shared) != 1 || shared[0].ID != "drv-99:od-item-1" || !shared[0].Shared {
+		t.Fatalf("OneDrive sharedWithMe failed: err=%v list=%+v", err, shared)
+	}
+	dl, err := od.Download(ctx, auth, shared[0])
+	if err != nil || string(dl) != "onedrive-ciphertext" {
+		t.Fatalf("OneDrive Download failed: err=%v dl=%q", err, string(dl))
+	}
+	if _, err := GetOneDriveSharedItem(ctx, "od-tok", "https://1drv.ms/u/s!abc"); err != nil {
+		t.Fatalf("GetOneDriveSharedItem failed: %v", err)
+	}
+	upSmall, err := od.Upload(ctx, auth, "small.pgp", []byte("tiny"), "", "")
+	if err != nil || upSmall != "od-small-id" {
+		t.Fatalf("OneDrive simple upload failed: id=%q err=%v", upSmall, err)
+	}
+	upLarge, err := od.Upload(ctx, auth, "large.pgp", []byte("0123456789ABCDEF"), "", "")
+	if err != nil || upLarge != "od-chunked-id" || chunkCount != 2 {
+		t.Fatalf("OneDrive chunked upload failed: id=%q chunks=%d err=%v", upLarge, chunkCount, err)
+	}
+	shareURL, err := od.Share(ctx, auth, shared[0])
+	if err != nil || !orgFallback || !strings.Contains(shareURL, "org-link") {
+		t.Fatalf("OneDrive Share fallback failed: err=%v org=%v url=%q", err, orgFallback, shareURL)
+	}
+	if _, err := InviteOneDriveUser(ctx, "od-tok", shared[0].ID, "bob@contoso.com", "reader"); err != nil {
+		t.Fatalf("InviteOneDriveUser failed: %v", err)
+	}
+	perms, err := ListOneDrivePermissions(ctx, "od-tok", shared[0].ID)
+	if err != nil || len(perms) != 1 || perms[0].ID != "od-perm-1" {
+		t.Fatalf("ListOneDrivePermissions failed: err=%v perms=%+v", err, perms)
+	}
+	if err := RevokeOneDrivePermission(ctx, "od-tok", shared[0].ID, "od-perm-1"); err != nil || !revoked {
+		t.Fatalf("RevokeOneDrivePermission failed: err=%v revoked=%v", err, revoked)
+	}
+}

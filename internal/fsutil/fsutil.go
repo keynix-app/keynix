@@ -146,3 +146,34 @@ func WriteStreamAtomic(path string, perm os.FileMode, writeFn func(io.Writer) er
 	}
 	return nil
 }
+
+// DefaultInboxDir returns the default writable local directory used when
+// decrypting files located inside a read-only mount or shared folder.
+func DefaultInboxDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "Downloads", "Keynix-Inbox"), nil
+}
+
+// IsDirWritable reports whether the current process can create and remove a
+// file inside dir. Using a short-lived temp file handles NFS read-only exports,
+// root_squash, and platform ACLs reliably without modifying existing files.
+func IsDirWritable(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	tmp, err := os.CreateTemp(dir, ".keynix-write-probe-*")
+	if err != nil {
+		return false
+	}
+	name := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Remove(name)
+	return true
+}

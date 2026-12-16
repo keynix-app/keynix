@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -56,9 +58,15 @@ type AppUI struct {
 	keyringView   fyne.CanvasObject
 
 	// Background tasks started once per unlocked session (key scan, update check).
-	bgStarted  bool
-	updateHost *fyne.Container
-	updateInfo *update.Info
+	bgStarted        bool
+	updateHost       *fyne.Container
+	updateInfo       *update.Info
+	activeLocalDir   string
+	dirWritableCache map[string]bool
+	watchMu          sync.Mutex
+	watchDir         string
+	watchActive      bool
+	watchStop        chan struct{}
 
 	selectedItem *InspectorItem
 	batchQueue   []string
@@ -68,6 +76,7 @@ type AppUI struct {
 	setNotepadContent func(text string, autoDecrypt bool)
 	openMonitorEditor func(id string)
 	triggerCloudLoad  func(provider string)
+	openCloudFolder   func(provider, folderID, label string)
 	refreshLocal      func(dir string)
 	reloadLocal       func() // đọc lại thư mục đang mở trong Tệp của tôi
 	setLocalProgress  func(active bool, title, detail string, ratio float64)
@@ -216,6 +225,9 @@ func (ui *AppUI) lockNow() {
 	}
 	ui.selectedItem = nil
 	ui.batchQueue = nil
+	ui.activeLocalDir = ""
+	ui.dirWritableCache = nil
+	ui.stopLocalWatcher()
 	ui.inspectorOpen = false
 	ui.searchQuery = ""
 	ui.homeView = nil
@@ -232,6 +244,7 @@ func (ui *AppUI) lockNow() {
 	ui.setNotepadContent = nil
 	ui.openMonitorEditor = nil
 	ui.triggerCloudLoad = nil
+	ui.openCloudFolder = nil
 	ui.refreshLocal = nil
 	ui.reloadLocal = nil
 	ui.setLocalProgress = nil
@@ -263,6 +276,7 @@ func (ui *AppUI) switchNav(navID string) {
 	}
 	prevNav := ui.activeNav
 	ui.activeNav = navID
+	ui.setWatchTarget(ui.activeLocalDir, navID)
 	if navID != prevNav {
 		if ui.selectedItem != nil && !inspectorMatchesNav(ui.selectedItem, navID) {
 			ui.selectedItem = nil
@@ -323,6 +337,7 @@ func (ui *AppUI) showRecoveryUnlockDialog() {
 				return
 			}
 			ui.showMainWorkspace()
+			ui.notify(ui.tr("Đã đặt lại mật khẩu chính (mã khôi phục cũ đã tự hủy — có thể tạo mã mới trong Cài đặt).", "Master Password reset (old recovery key invalidated — generate a new one in Settings if needed)."))
 		})
 	d.Resize(fyne.NewSize(520, 260))
 	d.Show()
@@ -486,6 +501,59 @@ func (ui *AppUI) renderSidebar() {
 		d := b.Descriptor()
 		navItems = append(navItems, ui.makeNavButton(d.ID, d.DisplayName, theme.DownloadIcon(), ""))
 	}
+	navItems = append(navItems,
+		widget.NewSeparator(),
+		ui.makeMutedText(ui.tr("THƯ MỤC CHIA SẺ (NFS)", "SHARED MOUNTS"), 10.5),
+	)
+	for _, sd := range snap.Settings.TrustedSharedDirs {
+		dirPath := sd
+		lbl := filepath.Base(dirPath)
+		if lbl == "" || lbl == string(filepath.Separator) {
+			lbl = dirPath
+		}
+		badge := ""
+		if writable, ok := ui.dirWritableCache[dirPath]; ok && !writable {
+			badge = "RO"
+		}
+		btn := widget.NewButtonWithIcon(lbl, theme.StorageIcon(), func() {
+			ui.switchNav("local")
+			if ui.refreshLocal != nil {
+				ui.refreshLocal(dirPath)
+			}
+		})
+		if ui.activeNav == "local" && strings.HasPrefix(ui.activeLocalDir, dirPath) {
+			btn.Importance = widget.MediumImportance
+		} else {
+			btn.Importance = widget.LowImportance
+		}
+		btn.Alignment = widget.ButtonAlignLeading
+		if badge != "" {
+			navItems = append(navItems, container.NewBorder(nil, nil, nil, ui.makePillBadge(badge, ColorSwatchAmber, ColorLightText), btn))
+		} else {
+			navItems = append(navItems, btn)
+		}
+	}
+	mountBtn := widget.NewButtonWithIcon(ui.tr("+ Gắn thư mục chia sẻ...", "+ Mount Shared Folder..."), theme.FolderNewIcon(), func() {
+		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
+			if err != nil || lu == nil {
+				return
+			}
+			p := lu.Path()
+			if aErr := ui.addTrustedSharedDir(p); aErr != nil {
+				ui.showErr(aErr)
+				return
+			}
+			ui.switchNav("local")
+			if ui.refreshLocal != nil {
+				ui.refreshLocal(p)
+			}
+			ui.renderSidebar()
+			ui.notify(fmt.Sprintf(ui.tr("Đã gắn thư mục chia sẻ: %s", "Mounted shared folder: %s"), p))
+		}, ui.win)
+	})
+	mountBtn.Importance = widget.LowImportance
+	mountBtn.Alignment = widget.ButtonAlignLeading
+	navItems = append(navItems, mountBtn)
 	navItems = append(navItems,
 		widget.NewSeparator(),
 		ui.makeMutedText("OPENPGP", 10.5),

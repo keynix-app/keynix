@@ -173,6 +173,69 @@ func TestVaultHardware2FAAndRecovery(t *testing.T) {
 	}
 }
 
+func TestPasswordOnlyRecoveryKeyLifecycle(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "vault"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw := "master-only-secret-2026"
+	if err := store.Setup(pw); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, hasRec := store.RequiresHardwareKey(); hasRec {
+		t.Fatalf("expected new password-only vault to have no recovery slot by default")
+	}
+	if _, err := store.GenerateRecoveryKey("wrong-pass"); !errors.Is(err, ErrIncorrectPassword) {
+		t.Fatalf("expected wrong password rejection, got %v", err)
+	}
+
+	code1, err := store.GenerateRecoveryKey(pw)
+	if err != nil || !strings.HasPrefix(code1, "KNX-") {
+		t.Fatalf("GenerateRecoveryKey failed: code=%q err=%v", code1, err)
+	}
+	if hwOn, _, hasRec := store.RequiresHardwareKey(); hwOn || !hasRec {
+		t.Fatalf("expected password-only vault with recovery slot, hwOn=%v hasRec=%v", hwOn, hasRec)
+	}
+
+	// Rotating recovery key invalidates code1 and authorizes code2
+	code2, err := store.GenerateRecoveryKey(pw)
+	if err != nil || code2 == code1 {
+		t.Fatalf("expected rotated distinct recovery code, code1=%q code2=%q err=%v", code1, code2, err)
+	}
+	store.Lock()
+	if err := store.UnlockWithRecoveryKey(code1, "new-pw-must-fail-16"); !errors.Is(err, ErrIncorrectRecoveryKey) {
+		t.Fatalf("expected invalidated old recovery code to fail, got %v", err)
+	}
+	if err := store.UnlockWithRecoveryKey(code2, "Recovered!Master#2026"); err != nil {
+		t.Fatalf("UnlockWithRecoveryKey with password-only recovery slot failed: %v", err)
+	}
+	if _, _, hasRec := store.RequiresHardwareKey(); hasRec {
+		t.Fatalf("expected one-time recovery slot cleared after UnlockWithRecoveryKey")
+	}
+
+	// Re-create recovery key and verify DisableRecoveryKey works on password-only vaults
+	if _, err := store.GenerateRecoveryKey("Recovered!Master#2026"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DisableRecoveryKey("wrong-password-xx"); !errors.Is(err, ErrIncorrectPassword) {
+		t.Fatalf("expected DisableRecoveryKey to check password, got %v", err)
+	}
+	if err := store.DisableRecoveryKey("Recovered!Master#2026"); err != nil {
+		t.Fatalf("DisableRecoveryKey failed: %v", err)
+	}
+	if _, _, hasRec := store.RequiresHardwareKey(); hasRec {
+		t.Fatalf("expected recovery slot cleared after DisableRecoveryKey")
+	}
+
+	// DisableRecoveryKey must refuse when FIDO2 2FA is active
+	if _, err := store.EnableHardware2FA("Recovered!Master#2026", newEnrolled(9)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DisableRecoveryKey("Recovered!Master#2026"); err == nil {
+		t.Fatalf("expected DisableRecoveryKey to be refused while FIDO2 2FA is active")
+	}
+}
+
 func TestReadVaultEnvelopeRejectsSymlinkAndDirectory(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := readVaultEnvelope(dir); !errors.Is(err, ErrUnsupportedVault) {

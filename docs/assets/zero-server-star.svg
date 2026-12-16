@@ -1,0 +1,183 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 500" role="img" aria-label="Keynix Zero-Server Circular Star Flow">
+  <defs>
+    <style>
+      .canvas { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1; }
+      .orbit { fill: none; stroke: #f1f5f9; stroke-width: 1.5; }
+      .hub-ring { fill: #fffafb; stroke: #ef4444; stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .hub-core { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.5; }
+      .node-ok { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.7; }
+      .node-sender { fill: #ffffff; stroke: #d9272e; stroke-width: 1.8; }
+      .node-ro { fill: #fffbeb; stroke: #f59e0b; stroke-width: 1.7; }
+      .node-deny { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; stroke-dasharray: 4 3; }
+      .spoke { stroke: #cbd5e1; stroke-width: 1.8; fill: none; }
+      .spoke-in { stroke: #fca5a5; stroke-width: 2; fill: none; }
+      .spoke-deny { stroke: #e2e8f0; stroke-width: 1.6; stroke-dasharray: 4 4; fill: none; }
+      .pill-red { fill: #fef2f2; }
+      .pill-ok { fill: #dcfce7; }
+      .pill-ro { fill: #fef3c7; }
+      .pill-deny { fill: #f1f5f9; }
+      .t-title { font: 700 18px 'Inter', system-ui, -apple-system, sans-serif; fill: #0f172a; }
+      .t-sub { font: 400 12.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #64748b; }
+      .t-leg { font: 500 11.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #475569; }
+      .t-hub-h { font: 700 12px 'Inter', system-ui, -apple-system, sans-serif; fill: #0f172a; }
+      .t-hub-sub { font: 500 10.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #64748b; }
+      .t-hub-red { font: 700 10.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #d9272e; }
+      .t-name { font: 700 14.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #0f172a; }
+      .t-name-deny { font: 600 14px 'Inter', system-ui, -apple-system, sans-serif; fill: #64748b; }
+      .t-role { font: 500 12px 'Inter', system-ui, -apple-system, sans-serif; fill: #334155; }
+      .t-role-deny { font: 500 12px 'Inter', system-ui, -apple-system, sans-serif; fill: #dc2626; }
+      .t-b-red { font: 700 10.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #d9272e; }
+      .t-b-ok { font: 700 10.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #166534; }
+      .t-b-ro { font: 700 10.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #92400e; }
+      .t-b-deny { font: 600 10.5px 'Inter', system-ui, -apple-system, sans-serif; fill: #64748b; }
+      @media (prefers-reduced-motion: reduce) {
+        .anim-packet { display: none; }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect class="canvas" x="1" y="1" width="978" height="498" rx="14" ry="14" />
+
+  <!-- Keynix Emblem + Minimal Header -->
+  <g transform="translate(28, 22)">
+    <rect x="0" y="0" width="32" height="32" rx="8" fill="#d9272e" />
+    <rect x="9" y="14" width="14" height="10" rx="2" fill="none" stroke="#ffffff" stroke-width="1.8" />
+    <path d="M12 14v-3a4 4 0 0 1 8 0v3" fill="none" stroke="#ffffff" stroke-width="1.8" />
+    <circle cx="16" cy="19" r="1.4" fill="#ffffff" />
+  </g>
+  <text class="t-title" x="70" y="36">Keynix Zero-Server Star</text>
+  <text class="t-sub" x="70" y="55">1 flow: signed by sender, encrypted for selected recipients only — others cannot read.</text>
+
+  <!-- Minimal Legend -->
+  <g transform="translate(612, 26)">
+    <circle cx="6" cy="8" r="4.5" fill="#d9272e" />
+    <text class="t-leg" x="16" y="12">Sign + Encrypt</text>
+    <circle cx="122" cy="8" r="4.5" fill="#059669" />
+    <text class="t-leg" x="132" y="12">Verify + Unlock</text>
+    <path d="M238 4l8 8M246 4l-8 8" stroke="#dc2626" stroke-width="1.8" stroke-linecap="round" />
+    <text class="t-leg" x="253" y="12">No Key</text>
+  </g>
+
+  <!-- True Geometric Circle Ring (cx=490, cy=280, R=176) -->
+  <circle class="orbit" cx="490" cy="280" r="176" />
+
+  <!-- Equal Radial Spokes from R=78 to R=150 around (490, 280) -->
+  <!-- 1. Top (-90 deg): Alice (490, 104) -->
+  <path class="spoke-in" d="M 490 130 L 490 202" />
+  <!-- 2. Top-Right (-18 deg): Bob (657, 226) -->
+  <path class="spoke" d="M 564 256 L 633 234" />
+  <!-- 3. Bottom-Right (+54 deg): Carol (593, 422) -->
+  <path class="spoke" d="M 536 343 L 578 401" />
+  <!-- 4. Bottom-Left (+126 deg): Eve / Admin (387, 422) -->
+  <path class="spoke-deny" d="M 444 343 L 402 401" />
+  <!-- 5. Top-Left (+198 deg): Frank (323, 226) -->
+  <path class="spoke" d="M 416 256 L 347 234" />
+
+  <!-- Blocked Marker (✕) at exact midpoint of Eve's spoke (423, 372) -->
+  <circle cx="423" cy="372" r="10.5" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.2" />
+  <path d="M 419 368 L 427 376 M 427 368 L 419 376" stroke="#dc2626" stroke-width="1.8" stroke-linecap="round" />
+
+  <!-- Central Circular Untrusted Hub (cx=490, cy=280) -->
+  <circle class="hub-ring" cx="490" cy="280" r="78" />
+  <circle class="hub-core" cx="490" cy="280" r="67" />
+  <g transform="translate(476, 226)">
+    <path d="M6 17h15a4.5 4.5 0 0 0 .5-9A6.5 6.5 0 0 0 8.2 6.5 5 5 0 0 0 6 17z" fill="none" stroke="#334155" stroke-width="1.6" stroke-linejoin="round" />
+  </g>
+  <text class="t-hub-h" x="490" y="259" text-anchor="middle">Shared Storage</text>
+  <text class="t-hub-sub" x="490" y="275" text-anchor="middle">Drive • OneDrive • NFS</text>
+  <rect class="pill-red" x="430" y="285" width="120" height="20" rx="10" ry="10" />
+  <g transform="translate(438, 289)">
+    <rect x="0.5" y="4" width="7.5" height="5.5" rx="1" fill="none" stroke="#d9272e" stroke-width="1.2" />
+    <path d="M2.2 4V2.8a1.8 1.8 0 0 1 3.6 0V4" fill="none" stroke="#d9272e" stroke-width="1.2" />
+  </g>
+  <text class="t-hub-red" x="496" y="299" text-anchor="middle">*.pgp / *.knx Only</text>
+  <text class="t-hub-sub" x="490" y="323" text-anchor="middle">Zero Keys Inside</text>
+
+  <!-- NODE 1 (Top): Alice (490, 104) -->
+  <circle class="node-sender" cx="490" cy="104" r="24" />
+  <g transform="translate(478, 92)">
+    <rect x="2" y="3" width="20" height="13" rx="2" fill="none" stroke="#334155" stroke-width="1.6" />
+    <path d="M0 19h24" stroke="#334155" stroke-width="1.6" stroke-linecap="round" />
+    <rect x="9" y="7" width="6" height="5" rx="1" fill="#d9272e" />
+  </g>
+  <text class="t-name" x="524" y="99">Alice</text>
+  <rect class="pill-red" x="568" y="86" width="54" height="18" rx="5" ry="5" />
+  <text class="t-b-red" x="595" y="99" text-anchor="middle">Sender</text>
+  <text class="t-role" x="524" y="118">1. Signed • For: Bob, Carol, Frank</text>
+
+  <!-- NODE 2 (Top-Right): Bob (657, 226) -->
+  <circle class="node-ok" cx="657" cy="226" r="24" />
+  <g transform="translate(645, 214)">
+    <rect x="2" y="3" width="20" height="13" rx="2" fill="none" stroke="#334155" stroke-width="1.6" />
+    <path d="M0 19h24" stroke="#334155" stroke-width="1.6" stroke-linecap="round" />
+    <rect x="9" y="7" width="6" height="5" rx="1" fill="#059669" />
+  </g>
+  <text class="t-name" x="691" y="220">Bob</text>
+  <rect class="pill-ok" x="727" y="207" width="76" height="18" rx="5" ry="5" />
+  <text class="t-b-ok" x="765" y="220" text-anchor="middle">Keynix RW</text>
+  <text class="t-role" x="691" y="240">✓ Verified Alice → Unlocked</text>
+
+  <!-- NODE 3 (Bottom-Right): Carol (593, 422) -->
+  <circle class="node-ro" cx="593" cy="422" r="24" />
+  <g transform="translate(581, 410)">
+    <rect x="2" y="3" width="20" height="13" rx="2" fill="none" stroke="#b45309" stroke-width="1.6" />
+    <path d="M0 19h24" stroke="#b45309" stroke-width="1.6" stroke-linecap="round" />
+    <rect x="9" y="7" width="6" height="5" rx="1" fill="#b45309" />
+  </g>
+  <text class="t-name" x="627" y="416">Carol</text>
+  <rect class="pill-ro" x="673" y="403" width="74" height="18" rx="5" ry="5" />
+  <text class="t-b-ro" x="710" y="416" text-anchor="middle">Keynix RO</text>
+  <text class="t-role" x="627" y="436">✓ Verified Alice → ~/Inbox</text>
+
+  <!-- NODE 4 (Bottom-Left): Eve / Admin (387, 422) -->
+  <circle class="node-deny" cx="387" cy="422" r="24" />
+  <g transform="translate(377, 411)">
+    <rect x="3" y="9" width="14" height="10" rx="2" fill="none" stroke="#94a3b8" stroke-width="1.6" />
+    <path d="M6 9V6a4 4 0 0 1 8 0v3" fill="none" stroke="#94a3b8" stroke-width="1.6" />
+    <path d="M2 2L18 18" stroke="#dc2626" stroke-width="1.6" stroke-linecap="round" />
+  </g>
+  <text class="t-name-deny" x="353" y="416" text-anchor="end">Eve / Admin</text>
+  <rect class="pill-deny" x="185" y="403" width="78" height="18" rx="5" ry="5" />
+  <text class="t-b-deny" x="224" y="416" text-anchor="middle">Not Invited</text>
+  <text class="t-role-deny" x="353" y="436" text-anchor="end">✕ No Key → Cannot Decrypt</text>
+
+  <!-- NODE 5 (Top-Left): Frank (323, 226) -->
+  <circle class="node-ok" cx="323" cy="226" r="24" />
+  <g transform="translate(311, 214)">
+    <rect x="2" y="3" width="20" height="13" rx="2" fill="none" stroke="#334155" stroke-width="1.6" />
+    <path d="M0 19h24" stroke="#334155" stroke-width="1.6" stroke-linecap="round" />
+    <rect x="9" y="7" width="6" height="5" rx="1" fill="#059669" />
+  </g>
+  <text class="t-name" x="289" y="220" text-anchor="end">Frank</text>
+  <rect class="pill-ok" x="163" y="207" width="76" height="18" rx="5" ry="5" />
+  <text class="t-b-ok" x="201" y="220" text-anchor="middle">Keynix RW</text>
+  <text class="t-role" x="289" y="240" text-anchor="end">✓ Verified Alice → Unlocked</text>
+
+  <!-- Single Sequential 1-Flow SMIL Animation (4.0s cycle, zero JS) -->
+  <g class="anim-packet">
+    <!-- Step 1 (0.0s - 1.3s): Alice signs & uploads ciphertext to Shared Storage -->
+    <circle r="4.5" fill="#d9272e" opacity="0">
+      <animateMotion path="M 490 130 L 490 202" dur="4.0s" begin="0.1s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;0.06;0.28;0.34;1" dur="4.0s" begin="0.1s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Step 2 (1.4s - 2.8s): Storage delivers to Bob, Carol, Frank (and gets blocked at Eve) -->
+    <circle r="4.2" fill="#059669" opacity="0">
+      <animateMotion path="M 564 256 L 633 234" dur="4.0s" begin="1.4s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;0.06;0.28;0.34;1" dur="4.0s" begin="1.4s" repeatCount="indefinite" />
+    </circle>
+    <circle r="4.2" fill="#059669" opacity="0">
+      <animateMotion path="M 536 343 L 578 401" dur="4.0s" begin="1.45s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;0.06;0.28;0.34;1" dur="4.0s" begin="1.45s" repeatCount="indefinite" />
+    </circle>
+    <circle r="4.2" fill="#059669" opacity="0">
+      <animateMotion path="M 416 256 L 347 234" dur="4.0s" begin="1.5s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;0.06;0.28;0.34;1" dur="4.0s" begin="1.5s" repeatCount="indefinite" />
+    </circle>
+    <circle r="3.8" fill="#94a3b8" opacity="0">
+      <animateMotion path="M 444 343 L 427 367" dur="4.0s" begin="1.45s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0;0.9;0.9;0;0" keyTimes="0;0.06;0.20;0.26;1" dur="4.0s" begin="1.45s" repeatCount="indefinite" />
+    </circle>
+  </g>
+</svg>

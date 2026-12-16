@@ -3,6 +3,8 @@ package fyneui
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -12,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/cloud"
 	"github.com/keynix-app/keynix/internal/pgp"
 )
@@ -21,17 +24,25 @@ func (ui *AppUI) buildExplorerViews() {
 	ui.localView = ui.buildLocalExplorerView()
 	ui.cloudViews = map[string]fyne.CanvasObject{}
 	loaders := map[string]func(){}
+	openers := map[string]func(folderID, label string){}
 
 	for _, b := range cloud.ListBackends() {
 		id := b.Descriptor().ID
-		loader, view := ui.buildCloudProviderView(b)
+		loader, opener, view := ui.buildCloudProviderView(b)
 		ui.cloudViews[id] = view
 		loaders[id] = loader
+		openers[id] = opener
 	}
 
 	ui.triggerCloudLoad = func(provider string) {
 		if fn, ok := loaders[provider]; ok {
 			fn()
+		}
+	}
+	ui.openCloudFolder = func(provider, folderID, label string) {
+		ui.switchNav(provider)
+		if fn, ok := openers[provider]; ok {
+			fn(folderID, label)
 		}
 	}
 }
@@ -99,13 +110,15 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 	linkStatus.Wrapping = fyne.TextWrapWord
 
 	var fetchedBytes []byte
+	var fetchedTempPath string
 	var fetchedName, fetchedURL, fetchedArt string
 
-	actFetchedBtn := widget.NewButtonWithIcon(ui.tr("Giải mã / Nhập khóa", "Decrypt / Import"), theme.ConfirmIcon(), func() {
-		if len(fetchedBytes) == 0 {
+	var actFetchedBtn *widget.Button
+	actFetchedBtn = widget.NewButtonWithIcon(ui.tr("Giải mã / Nhập khóa", "Decrypt / Import"), theme.ConfirmIcon(), func() {
+		if len(fetchedBytes) == 0 && fetchedTempPath == "" {
 			return
 		}
-		if fetchedArt == "pgp-public-key" || fetchedArt == "pgp-private-key" {
+		if len(fetchedBytes) > 0 && (fetchedArt == "pgp-public-key" || fetchedArt == "pgp-private-key") {
 			parsed, err := pgp.ParseKeys(fetchedBytes, "cloud")
 			if err != nil {
 				ui.showErr(err)
@@ -117,44 +130,163 @@ func (ui *AppUI) buildHomeView() fyne.CanvasObject {
 			ui.notify(fmt.Sprintf(ui.tr("Đã nhập %d khóa từ link.", "Imported %d key(s) from link."), len(parsed)))
 			return
 		}
+		if fetchedTempPath != "" {
+			f, oErr := os.Open(fetchedTempPath)
+			if oErr != nil {
+				ui.showErr(oErr)
+				return
+			}
+			peek, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+			_ = f.Close()
+			tmpCopy := fetchedTempPath
+			nameCopy := fetchedName
+			ui.resolveDecryptPassphrases(peek, func(passMap map[string]string, symPass string) {
+				defer func() { _ = os.Remove(tmpCopy) }()
+				snap, _ := ui.store.Snapshot()
+				res, decErr := app.NewService(ui.store, nil).DecryptFile(app.DecryptFileRequest{
+					InPath:               tmpCopy,
+					FallbackOutDir:       ui.resolveLocalInboxDir(),
+					DefaultOutName:       pgp.StripPgpExtension(nameCopy),
+					UseSenderFilename:    true,
+					PassphrasesByKeyID:   passMap,
+					SymmetricPassphrase:  symPass,
+					RequireTrustedSigner: snap.Settings.RequireTrustedSigner,
+					RecordHistory:        true,
+				})
+				if decErr != nil {
+					ui.showErr(decErr)
+					return
+				}
+				fetchedTempPath = ""
+				actFetchedBtn.Hide()
+				ui.refreshAll()
+				ui.showSignatureAlertIfNeeded(res.Outcome)
+				ui.notify(fmt.Sprintf(ui.tr("Đã giải mã tệp lớn -> %s", "Decrypted large link -> %s"), res.OutputPath))
+			})
+			return
+		}
 		ui.resolveDecryptPassphrases(fetchedBytes, func(passMap map[string]string, symPass string) {
 			snap, _ := ui.store.Snapshot()
-			out, err := pgp.DecryptBytes(fetchedBytes, snap.Keyring, passMap, symPass)
+			out, err := app.NewService(ui.store, nil).DecryptBytes(fetchedBytes, passMap, symPass, "link-decrypt", fetchedName, fetchedURL)
 			if err != nil {
 				ui.showErr(err)
 				return
 			}
+			_ = snap
 			outName := out.OriginalFilename
 			if outName == "" {
 				outName = pgp.StripPgpExtension(fetchedName)
 			}
-			wsID := ui.addMonitoredItem(fetchedName, outName, "link", "", "", "", fetchedURL, fetchedBytes, out)
+			wsID := ui.addMonitoredItemWithOpts(fetchedName, outName, "link", "", "", "", fetchedURL, pgp.ComputeSHA256(fetchedBytes), out, MonitoredItemOpts{ReadOnly: true})
 			ui.refreshAll()
 			ui.switchNav("monitored")
 			if ui.openMonitorEditor != nil {
 				ui.openMonitorEditor(wsID)
 			}
+			ui.showSignatureAlertIfNeeded(out)
 		})
 	})
 	actFetchedBtn.Hide()
 
 	fetchBtn := widget.NewButtonWithIcon(ui.tr("Tải & Giải mã", "Fetch Link"), theme.DownloadIcon(), func() {
-		if strings.TrimSpace(linkEntry.Text) == "" {
+		rawURL := strings.TrimSpace(linkEntry.Text)
+		if rawURL == "" {
 			return
 		}
-		res, err := cloud.FetchRemoteLink(context.Background(), linkEntry.Text)
-		if err != nil {
-			ui.showErr(err)
-			return
+		linkStatus.SetText(ui.tr("Đang tải liên kết...", "Fetching link..."))
+		actFetchedBtn.Hide()
+		if fetchedTempPath != "" {
+			_ = os.Remove(fetchedTempPath)
+			fetchedTempPath = ""
 		}
-		fetchedBytes = res.Bytes
-		fetchedName = res.Filename
-		fetchedURL = res.ResolvedURL
-		fetchedArt = pgp.DetectPgpArtifact(res.Bytes, res.Filename)
-		linkStatus.SetText(fmt.Sprintf("%s (%s) • %s • %s", res.Filename, formatBytesHuman(int64(res.Size)), res.Provider, fetchedArt))
-		actFetchedBtn.Show()
-		ui.store.AddHistory("cloud-fetch", res.Filename, "success", res.Provider)
-		ui.refreshAll()
+		fetchedBytes = nil
+
+		go func() {
+			handleCloudMeta := func(providerID string, meta cloud.CloudFileEntry, auth cloud.BackendAuth) bool {
+				if meta.IsFolder {
+					fyne.Do(func() {
+						linkStatus.SetText(fmt.Sprintf(ui.tr("Thư mục %s: %s — đang mở...", "%s folder: %s — opening..."), providerID, meta.Name))
+						if ui.openCloudFolder != nil {
+							ui.openCloudFolder(providerID, meta.ID, meta.Name)
+						}
+					})
+					return true
+				}
+				be, ok := cloud.GetBackend(providerID)
+				if !ok {
+					return false
+				}
+				svc := app.NewService(ui.store, nil)
+				tmpPath, sz, dlErr := svc.DownloadCloudFileToTemp(context.Background(), be, auth, meta)
+				if dlErr != nil {
+					return false
+				}
+				var inMem []byte
+				var art string
+				if sz <= cloud.MaxFetchBytes {
+					inMem, _ = os.ReadFile(tmpPath)
+					_ = os.Remove(tmpPath)
+					tmpPath = ""
+					art = pgp.DetectPgpArtifact(inMem, meta.Name)
+				} else {
+					art = "pgp-large-stream"
+				}
+				fyne.Do(func() {
+					fetchedBytes = inMem
+					fetchedTempPath = tmpPath
+					fetchedName = meta.Name
+					fetchedURL = rawURL
+					fetchedArt = art
+					linkStatus.SetText(fmt.Sprintf("%s (%s) • %s API • %s", meta.Name, formatBytesHuman(sz), be.Descriptor().DisplayName, art))
+					actFetchedBtn.Show()
+					ui.store.AddHistory("cloud-fetch", meta.Name, "success", providerID+"-api")
+					ui.refreshAll()
+				})
+				return true
+			}
+
+			// Prefer authenticated Drive / OneDrive API streaming (>50 MB, private shares, folders).
+			if norm, nErr := cloud.NormalizeShareLink(rawURL); nErr == nil {
+				switch norm.Provider {
+				case "google-drive":
+					if norm.FileID != "" {
+						if auth, aErr := ui.freshCloudAuth(context.Background(), "google"); aErr == nil && auth.AccessToken != "" {
+							if meta, mErr := cloud.GetGoogleDriveFileMeta(context.Background(), auth.AccessToken, norm.FileID); mErr == nil {
+								if handleCloudMeta("google", meta, auth) {
+									return
+								}
+							}
+						}
+					}
+				case "onedrive":
+					if auth, aErr := ui.freshCloudAuth(context.Background(), "onedrive"); aErr == nil && auth.AccessToken != "" {
+						if meta, mErr := cloud.GetOneDriveSharedItem(context.Background(), auth.AccessToken, rawURL); mErr == nil {
+							if handleCloudMeta("onedrive", meta, auth) {
+								return
+							}
+						}
+					}
+				}
+			}
+
+			res, err := cloud.FetchRemoteLink(context.Background(), rawURL)
+			fyne.Do(func() {
+				if err != nil {
+					linkStatus.SetText("")
+					ui.showErr(err)
+					return
+				}
+				fetchedBytes = res.Bytes
+				fetchedTempPath = ""
+				fetchedName = res.Filename
+				fetchedURL = res.ResolvedURL
+				fetchedArt = pgp.DetectPgpArtifact(res.Bytes, res.Filename)
+				linkStatus.SetText(fmt.Sprintf("%s (%s) • %s • %s", res.Filename, formatBytesHuman(int64(res.Size)), res.Provider, fetchedArt))
+				actFetchedBtn.Show()
+				ui.store.AddHistory("cloud-fetch", res.Filename, "success", res.Provider)
+				ui.refreshAll()
+			})
+		}()
 	})
 
 	homeBody := container.NewVBox()
@@ -352,9 +484,11 @@ func splitPathCrumbs(dir string) []pathCrumb {
 }
 
 func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
-	var curDir, parentDir string
+	var curDir, parentDir, stealthIndexPath string
+	var curWritable bool
 	var allItems []cloud.LocalEntry
 	var filteredItems []cloud.LocalEntry
+	var partnerKeyEntries []cloud.LocalEntry
 	var selectedPath string
 	checked := map[string]bool{}
 	var updateSelectionBar func()
@@ -377,6 +511,7 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 		container.New(layout.NewCustomPaddedLayout(2, 2, 8, 8), crumbRow),
 	)
 	var upBtn *widget.Button
+	var row1, toolbar, explorerRoot *fyne.Container
 	var loadDir func(target string)
 	renderBreadcrumbs := func() {
 		_, _, sBg, bCol, _, _ := ui.paletteColors()
@@ -572,12 +707,77 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 		contentHolder.Refresh()
 	}
 
+	roBadge := ui.makePillBadge(ui.tr("CHỈ ĐỌC (RO)", "READ-ONLY (RO)"), ColorSwatchAmber, ColorLightText)
+	roBadge.Hide()
+
+	partnerBannerLbl := ui.makeMutedText("", 12)
+	partnerImportBtn := widget.NewButtonWithIcon(ui.tr("Kiểm tra Fingerprint & Nhập", "Review & Import Keys"), theme.AccountIcon(), func() {
+		ui.showPartnerKeyImportDialog(partnerKeyEntries)
+	})
+	partnerBanner := ui.makeCard(container.NewBorder(nil, nil, partnerBannerLbl, partnerImportBtn), nil)
+	partnerBanner.Hide()
+
+	stealthBannerLbl := ui.makeMutedText(ui.tr("Phát hiện Stealth Share (_keynix_index.pgp — tên tệp đang được ẩn)", "Stealth Share (_keynix_index.pgp — filenames encrypted)"), 12)
+	stealthOpenBtn := widget.NewButtonWithIcon(ui.tr("Giải mã Danh mục & Xem tệp...", "Open Stealth Package..."), theme.VisibilityIcon(), func() {
+		if stealthIndexPath != "" {
+			ui.openStealthLocalPackage(stealthIndexPath, curDir)
+		}
+	})
+	stealthBanner := ui.makeCard(container.NewBorder(nil, nil, stealthBannerLbl, stealthOpenBtn), nil)
+	stealthBanner.Hide()
+
+	var updatePartnerBanner = func() {
+		if len(partnerKeyEntries) == 0 {
+			partnerBanner.Hide()
+			return
+		}
+		snap, err := ui.store.Snapshot()
+		if err != nil {
+			partnerBanner.Hide()
+			return
+		}
+		known := map[string]bool{}
+		for _, k := range snap.Keyring {
+			known[k.ID] = true
+		}
+		newCount := 0
+		for _, pk := range partnerKeyEntries {
+			raw, rErr := app.ReadRegularFileLimited(pk.Path, app.MaxKeyImportBytes)
+			if rErr != nil {
+				continue
+			}
+			parsed, pErr := pgp.ParseKeys(raw, "shared-folder")
+			if pErr != nil {
+				continue
+			}
+			for _, k := range parsed {
+				if !known[k.ID] {
+					newCount++
+				}
+			}
+		}
+		if newCount == 0 {
+			partnerBanner.Hide()
+			return
+		}
+		partnerBannerLbl.Text = fmt.Sprintf(ui.tr("Phát hiện %d khóa công khai đối tác mới trong thư mục chia sẻ", "Detected %d new partner public key(s) in this folder"), newCount)
+		partnerBannerLbl.Refresh()
+		partnerBanner.Show()
+	}
+
 	loadDir = func(target string) {
-		cp, pp, items, err := cloud.BrowseLocal(target)
+		var sharedDirs []string
+		if ui.store != nil {
+			if snap, sErr := ui.store.Snapshot(); sErr == nil {
+				sharedDirs = snap.Settings.TrustedSharedDirs
+			}
+		}
+		res, err := cloud.BrowseLocalWithRoots(target, sharedDirs)
 		if err != nil {
 			ui.notify(err.Error())
 			return
 		}
+		cp, pp, items := res.CurrentPath, res.ParentPath, res.Items
 		if cp != curDir {
 			clear(checked)
 			selectedPath = ""
@@ -602,11 +802,43 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 		}
 		curDir = cp
 		parentDir = pp
+		curWritable = res.Writable
 		allItems = items
+		partnerKeyEntries = res.PartnerKeys
+		stealthIndexPath = res.StealthIndexPath
+		ui.activeLocalDir = cp
+		ui.setWatchTarget(cp, ui.activeNav)
+		if ui.dirWritableCache == nil {
+			ui.dirWritableCache = map[string]bool{}
+		}
+		ui.dirWritableCache[cp] = res.Writable
+		if res.MountRoot != "" {
+			ui.dirWritableCache[res.MountRoot] = res.Writable
+		}
+		if curWritable {
+			roBadge.Hide()
+		} else {
+			roBadge.Show()
+		}
+		if stealthIndexPath != "" {
+			stealthBanner.Show()
+		} else {
+			stealthBanner.Hide()
+		}
+		updatePartnerBanner()
 		renderBreadcrumbs()
 		renderItems()
 		if updateSelectionBar != nil {
 			updateSelectionBar()
+		}
+		if row1 != nil {
+			row1.Refresh()
+		}
+		if toolbar != nil {
+			toolbar.Refresh()
+		}
+		if explorerRoot != nil {
+			explorerRoot.Refresh()
 		}
 	}
 	ui.refreshLocal = loadDir
@@ -738,6 +970,7 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 			}
 		}
 		syncViewToggle()
+		updatePartnerBanner()
 		renderBreadcrumbs()
 		renderItems()
 		updateSelectionBar()
@@ -777,15 +1010,135 @@ func (ui *AppUI) buildLocalExplorerView() fyne.CanvasObject {
 		progressCard.Show()
 	}
 
-	row1 := container.NewBorder(nil, nil,
+	row1 = container.NewBorder(nil, nil,
 		container.NewHBox(upBtn, homeBtn, reloadBtn),
-		viewToggle,
+		container.NewHBox(roBadge, viewToggle),
 		addrBar,
 	)
 	row2 := container.NewBorder(nil, nil,
 		container.NewHBox(selAllCheck, encryptSelBtn),
 		container.NewHBox(ui.makeMutedText(ui.tr("Lọc:", "Filter:"), 12), catFilter),
 	)
-	toolbar := container.NewVBox(row1, widget.NewSeparator(), row2, widget.NewSeparator(), progressCard)
-	return container.NewBorder(toolbar, nil, nil, nil, contentHolder)
+	toolbar = container.NewVBox(row1, widget.NewSeparator(), row2, widget.NewSeparator(), stealthBanner, partnerBanner, progressCard)
+	explorerRoot = container.NewBorder(toolbar, nil, nil, nil, contentHolder)
+	return explorerRoot
+}
+
+func formatFingerprintSpaced(fp string) string {
+	fp = strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(fp), " ", ""))
+	if fp == "" {
+		return "—"
+	}
+	var parts []string
+	for i := 0; i < len(fp); i += 4 {
+		end := i + 4
+		if end > len(fp) {
+			end = len(fp)
+		}
+		parts = append(parts, fp[i:end])
+	}
+	return strings.Join(parts, " ")
+}
+
+func (ui *AppUI) showPartnerKeyImportDialog(entries []cloud.LocalEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	snap, err := ui.store.Snapshot()
+	if err != nil {
+		ui.showErr(err)
+		return
+	}
+	existing := map[string]bool{}
+	for _, k := range snap.Keyring {
+		existing[k.ID] = true
+	}
+
+	type parsedPartner struct {
+		key  pgp.StoredKey
+		file string
+	}
+	var found []parsedPartner
+	seenID := map[string]bool{}
+	for _, ent := range entries {
+		raw, rErr := app.ReadRegularFileLimited(ent.Path, app.MaxKeyImportBytes)
+		if rErr != nil {
+			continue
+		}
+		parsed, pErr := pgp.ParseKeys(raw, "shared-folder")
+		if pErr != nil {
+			continue
+		}
+		for _, k := range parsed {
+			if k.Kind == "keypair" || seenID[k.ID] {
+				continue
+			}
+			seenID[k.ID] = true
+			found = append(found, parsedPartner{key: k, file: ent.Name})
+		}
+	}
+	if len(found) == 0 {
+		ui.notify(ui.tr("Không tìm thấy khóa công khai hợp lệ nào.", "No valid partner public keys found."))
+		return
+	}
+
+	var checks []*widget.Check
+	var rows []fyne.CanvasObject
+	for _, fp := range found {
+		status := ui.tr("(Mới)", "(New)")
+		if existing[fp.key.ID] {
+			status = ui.tr("(Đã có)", "(Already in keyring)")
+		}
+		lbl := fmt.Sprintf("%s %s — %s", fp.key.PrimaryUserID, status, fp.file)
+		chk := widget.NewCheck(lbl, nil)
+		chk.SetChecked(!existing[fp.key.ID])
+		checks = append(checks, chk)
+		rows = append(rows, container.NewVBox(
+			chk,
+			ui.makeMutedText("   Fingerprint: "+formatFingerprintSpaced(fp.key.Fingerprint), 11),
+		))
+	}
+
+	trustFullCheck := widget.NewCheck(ui.tr("Đã đối chiếu Fingerprint ngoài luồng -> Đặt mức tin cậy Full trust", "Fingerprint verified out-of-band -> Mark Full trust"), nil)
+	body := container.NewVBox(
+		ui.makeMutedWrap(ui.tr("Hãy đối chiếu Fingerprint qua kênh riêng (điện thoại / chat) trước khi đánh dấu tin cậy.", "Verify each key's fingerprint over an out-of-band channel before trusting it.")),
+		widget.NewSeparator(),
+		container.NewVScroll(container.NewVBox(rows...)),
+		widget.NewSeparator(),
+		trustFullCheck,
+	)
+
+	d := ui.newConfirmSheet(
+		ui.tr("Khóa công khai đối tác từ thư mục chia sẻ", "Partner Keys in Shared Folder"),
+		ui.tr("Nhập khóa đã chọn", "Import Selected"),
+		ui.tr("Hủy", "Cancel"),
+		body,
+		func(ok bool) {
+			if !ok {
+				return
+			}
+			var toImport []pgp.StoredKey
+			for i, chk := range checks {
+				if !chk.Checked {
+					continue
+				}
+				k := found[i].key
+				if trustFullCheck.Checked {
+					k.OwnerTrust = "full"
+				}
+				toImport = append(toImport, k)
+			}
+			if len(toImport) == 0 {
+				return
+			}
+			if uErr := ui.store.UpsertKeys(toImport); uErr != nil {
+				ui.showErr(uErr)
+				return
+			}
+			ui.refreshAll()
+			ui.notify(fmt.Sprintf(ui.tr("Đã nhập %d khóa đối tác.", "Imported %d partner key(s)."), len(toImport)))
+		},
+	)
+	d.Resize(fyne.NewSize(620, 440))
+	d.Show()
 }

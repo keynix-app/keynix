@@ -93,6 +93,10 @@ func runCLI(args []string, env cliEnv) int {
 		printUsage(env.stdout)
 	case "recover":
 		err = runRecover(env, rest)
+	case "recovery-key":
+		if err = ensureUnlockedWithEnv(env); err == nil {
+			err = runRecoveryKeyCLI(env, rest)
+		}
 	case "keys":
 		if err = ensureUnlockedWithEnv(env); err == nil {
 			err = runKeys(env)
@@ -249,6 +253,41 @@ func runRecover(env cliEnv, args []string) error {
 	return nil
 }
 
+func runRecoveryKeyCLI(env cliEnv, args []string) error {
+	fs := flag.NewFlagSet("recovery-key", flag.ContinueOnError)
+	fs.SetOutput(env.stderr)
+	disable := fs.Bool("disable", false, tr("Hủy Mã khôi phục (chỉ áp dụng cho vault không bật FIDO2)", "Disable Recovery Key (password-only vaults)"))
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	pw, err := env.readSecret(tr("Mật khẩu chính hiện tại: ", "Current Master Password: "))
+	if err != nil {
+		return err
+	}
+	if *disable {
+		if err := env.store.DisableRecoveryKey(pw); err != nil {
+			return err
+		}
+		fmt.Fprintln(env.stdout, tr("Đã hủy Mã khôi phục vault.", "Vault Recovery Key disabled."))
+		return nil
+	}
+	hwOn, _, _ := env.store.RequiresHardwareKey()
+	var code string
+	if hwOn {
+		code, err = env.store.GenerateRecoveryKeyWithHardware(pw, os.Getenv("KEYNIX_FIDO2_PIN"), "")
+	} else {
+		code, err = env.store.GenerateRecoveryKey(pw)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(env.stdout, tr(
+		"Mã khôi phục dùng 1 lần (KHÔNG lưu chung thư mục với vault.enc):\n%s\n",
+		"One-time Recovery Key (NEVER store unencrypted next to vault.enc):\n%s\n",
+	), code)
+	return nil
+}
+
 func printUsage(w io.Writer) {
 	if lang == "vi" {
 		fmt.Fprint(w, `Keynix — Trình quản lý khóa & mã hóa (Desktop + CLI)
@@ -263,7 +302,8 @@ Cách dùng:
   keynix sign --in F --key ID [--pass P] Tạo chữ ký tách rời (.sig.asc)
   keynix verify --in F --sig S           Xác minh chữ ký tách rời
   keynix fetch-link --url URL [--out F]  Tải file từ Google Drive / Dropbox / URL
-  keynix recover --code C                Khôi phục vault khi mất Security Key FIDO2
+  keynix recover --code C                Khôi phục vault khi mất Security Key FIDO2 hoặc quên mật khẩu
+  keynix recovery-key [--disable]        Tạo/xoay hoặc hủy Mã khôi phục phòng quên mật khẩu
   keynix version                         Hiện phiên bản
   keynix check-update                    Kiểm tra bản mới trên GitHub
 
@@ -286,7 +326,8 @@ Usage:
   keynix sign --in F --key ID [--pass P] Create detached signature (.sig.asc)
   keynix verify --in F --sig S           Verify detached signature
   keynix fetch-link --url URL [--out F]  Fetch file from Google Drive / Dropbox / URL
-  keynix recover --code C                Recover vault if the FIDO2 security key is lost
+  keynix recover --code C                Recover vault if FIDO2 key is lost or password is forgotten
+  keynix recovery-key [--disable]        Create/rotate or disable one-time Vault Recovery Key
   keynix version                         Show version
   keynix check-update                    Check GitHub for a newer release
 
@@ -512,6 +553,9 @@ func runDecrypt(env cliEnv, args []string) error {
 		return err
 	}
 	fmt.Fprintf(env.stdout, tr("Đã giải mã -> %s (%d byte)\n", "Decrypted -> %s (%d bytes)\n"), dest, res.DecryptedSize)
+	if len(res.Signatures) == 0 {
+		fmt.Fprintln(env.stdout, tr("Chữ ký: không có chữ ký người gửi", "Signature: unsigned (no sender signature)"))
+	}
 	for _, s := range res.Signatures {
 		valid := s.Valid != nil && *s.Valid
 		fmt.Fprintf(env.stdout, tr("Chữ ký: hợp lệ=%v  KeyID=%s  %s\n", "Signature: valid=%v  KeyID=%s  %s\n"), valid, s.KeyID, s.SignerName)

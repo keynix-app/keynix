@@ -68,11 +68,97 @@ type KeyDetailInspection struct {
 }
 
 type SignatureInfo struct {
-	KeyID      string `json:"keyId"`
-	Valid      *bool  `json:"valid"`
-	SignerName string `json:"signerName,omitempty"`
-	SignedAt   string `json:"signedAt,omitempty"`
-	Error      string `json:"error,omitempty"`
+	KeyID       string `json:"keyId"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Valid       *bool  `json:"valid"`
+	SignerName  string `json:"signerName,omitempty"`
+	OwnerTrust  string `json:"ownerTrust,omitempty"`
+	Revoked     bool   `json:"revoked,omitempty"`
+	Expired     bool   `json:"expired,omitempty"`
+	SignedAt    string `json:"signedAt,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+type SignatureTrustLevel string
+
+const (
+	SigTrustVerifiedTrusted  SignatureTrustLevel = "verified-trusted"
+	SigTrustVerifiedImported SignatureTrustLevel = "verified-imported"
+	SigTrustUntrustedKey     SignatureTrustLevel = "untrusted-key"
+	SigTrustUnknownSigner    SignatureTrustLevel = "unknown-signer"
+	SigTrustInvalid          SignatureTrustLevel = "invalid"
+	SigTrustUnsigned         SignatureTrustLevel = "unsigned"
+)
+
+type SignatureTrustSummary struct {
+	Level         SignatureTrustLevel
+	PrimarySigner string
+	PrimaryKeyID  string
+	Fingerprint   string
+	OwnerTrust    string
+	Revoked       bool
+	Expired       bool
+	ErrorDetail   string
+}
+
+// HasValidKnownSigner reports whether at least one signature was verified by a
+// non-revoked, non-expired keyring key not marked "never" trust.
+func (s SignatureTrustSummary) HasValidKnownSigner() bool {
+	return s.Level == SigTrustVerifiedTrusted || s.Level == SigTrustVerifiedImported
+}
+
+// EvaluateSignatures classifies a message's signature slice into a single trust verdict.
+func EvaluateSignatures(sigs []SignatureInfo) SignatureTrustSummary {
+	if len(sigs) == 0 {
+		return SignatureTrustSummary{Level: SigTrustUnsigned}
+	}
+	for _, s := range sigs {
+		if s.Valid != nil && !*s.Valid {
+			return SignatureTrustSummary{
+				Level:         SigTrustInvalid,
+				PrimarySigner: s.SignerName,
+				PrimaryKeyID:  s.KeyID,
+				Fingerprint:   s.Fingerprint,
+				OwnerTrust:    s.OwnerTrust,
+				Revoked:       s.Revoked,
+				Expired:       s.Expired,
+				ErrorDetail:   s.Error,
+			}
+		}
+	}
+	for _, s := range sigs {
+		if s.Valid != nil && *s.Valid {
+			trust := strings.ToLower(strings.TrimSpace(s.OwnerTrust))
+			if s.Revoked || s.Expired || trust == "never" {
+				return SignatureTrustSummary{
+					Level:         SigTrustUntrustedKey,
+					PrimarySigner: s.SignerName,
+					PrimaryKeyID:  s.KeyID,
+					Fingerprint:   s.Fingerprint,
+					OwnerTrust:    s.OwnerTrust,
+					Revoked:       s.Revoked,
+					Expired:       s.Expired,
+				}
+			}
+			lvl := SigTrustVerifiedImported
+			if trust == "full" || trust == "ultimate" {
+				lvl = SigTrustVerifiedTrusted
+			}
+			return SignatureTrustSummary{
+				Level:         lvl,
+				PrimarySigner: s.SignerName,
+				PrimaryKeyID:  s.KeyID,
+				Fingerprint:   s.Fingerprint,
+				OwnerTrust:    s.OwnerTrust,
+			}
+		}
+	}
+	return SignatureTrustSummary{
+		Level:         SigTrustUnknownSigner,
+		PrimarySigner: sigs[0].SignerName,
+		PrimaryKeyID:  sigs[0].KeyID,
+		ErrorDetail:   sigs[0].Error,
+	}
 }
 
 type DecryptOutcome struct {
@@ -638,6 +724,15 @@ func EncryptBytesWithProgress(
 	return out.Bytes(), nil
 }
 
+func isStoredKeyExpired(k StoredKey, now time.Time) bool {
+	if k.ExpiresAt != nil && strings.TrimSpace(*k.ExpiresAt) != "" {
+		if exp, err := time.Parse(time.RFC3339, strings.TrimSpace(*k.ExpiresAt)); err == nil && now.After(exp) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateRecipientKey checks whether a recipient key is safe to encrypt to
 // (not revoked, not expired, and not explicitly marked as "never" trusted).
 func ValidateRecipientKey(k StoredKey, now time.Time) error {
@@ -647,10 +742,8 @@ func ValidateRecipientKey(k StoredKey, now time.Time) error {
 	if strings.EqualFold(strings.TrimSpace(k.OwnerTrust), "never") {
 		return fmt.Errorf("recipient key %s is marked as untrusted (never)", k.ID)
 	}
-	if k.ExpiresAt != nil && strings.TrimSpace(*k.ExpiresAt) != "" {
-		if exp, err := time.Parse(time.RFC3339, strings.TrimSpace(*k.ExpiresAt)); err == nil && now.After(exp) {
-			return fmt.Errorf("recipient key %s is expired", k.ID)
-		}
+	if isStoredKeyExpired(k, now) {
+		return fmt.Errorf("recipient key %s is expired", k.ID)
 	}
 	return nil
 }
@@ -905,11 +998,9 @@ func DecryptStream(dst io.Writer, src io.Reader, opts DecryptStreamOptions) (Dec
 	if md.IsSigned {
 		hexID := strings.ToUpper(fmt.Sprintf("%016X", md.SignedByKeyId))
 		var validPtr *bool
-		var signerName string
+		lookupID := hexID
 		if md.SignedBy != nil && md.SignedBy.Entity != nil {
-			if stored, ok := keyMap[strings.ToUpper(md.SignedBy.Entity.PrimaryKey.KeyIdString())]; ok {
-				signerName = stored.PrimaryUserID
-			}
+			lookupID = strings.ToUpper(md.SignedBy.Entity.PrimaryKey.KeyIdString())
 		}
 		if md.SignatureError == nil && md.SignedBy != nil {
 			v := true
@@ -922,12 +1013,13 @@ func DecryptStream(dst io.Writer, src io.Reader, opts DecryptStreamOptions) (Dec
 		if md.SignatureError != nil {
 			errStr = md.SignatureError.Error()
 		}
-		sigs = append(sigs, SignatureInfo{
-			KeyID:      hexID,
-			Valid:      validPtr,
-			SignerName: signerName,
-			Error:      errStr,
-		})
+		info := SignatureInfo{
+			KeyID: hexID,
+			Valid: validPtr,
+			Error: errStr,
+		}
+		enrichSignatureInfo(&info, lookupID, keyMap, time.Now())
+		sigs = append(sigs, info)
 	}
 
 	// The literal-data file name is chosen by the sender: never trust it as a path.
@@ -968,17 +1060,48 @@ func SignCleartext(text string, signer StoredKey, pass string) (string, error) {
 	return out.String(), nil
 }
 
+func buildPublicEntityList(keyring []StoredKey) (openpgp.EntityList, map[string]StoredKey) {
+	var el openpgp.EntityList
+	keyMap := map[string]StoredKey{}
+	for _, k := range keyring {
+		if ent, err := LoadEntityFromStoredKey(k, false); err == nil {
+			el = append(el, ent)
+			keyMap[strings.ToUpper(ent.PrimaryKey.KeyIdString())] = k
+			for _, sub := range ent.Subkeys {
+				keyMap[strings.ToUpper(sub.PublicKey.KeyIdString())] = k
+			}
+		}
+	}
+	return el, keyMap
+}
+
+func enrichSignatureInfo(info *SignatureInfo, lookupID string, keyMap map[string]StoredKey, now time.Time) {
+	stored, ok := keyMap[strings.ToUpper(lookupID)]
+	if !ok {
+		stored, ok = keyMap[strings.ToUpper(info.KeyID)]
+	}
+	if !ok {
+		return
+	}
+	if info.SignerName == "" {
+		if stored.Alias != "" {
+			info.SignerName = stored.Alias + " (" + stored.PrimaryUserID + ")"
+		} else {
+			info.SignerName = stored.PrimaryUserID
+		}
+	}
+	info.Fingerprint = stored.Fingerprint
+	info.OwnerTrust = stored.OwnerTrust
+	info.Revoked = stored.Revoked
+	info.Expired = isStoredKeyExpired(stored, now)
+}
+
 func VerifyCleartext(signedText string, keyring []StoredKey) (string, []SignatureInfo, error) {
 	block, _ := clearsign.Decode([]byte(signedText))
 	if block == nil {
 		return "", nil, errors.New("invalid PGP clearsigned message")
 	}
-	var el openpgp.EntityList
-	for _, k := range keyring {
-		if ent, err := LoadEntityFromStoredKey(k, false); err == nil {
-			el = append(el, ent)
-		}
-	}
+	el, keyMap := buildPublicEntityList(keyring)
 	signer, err := openpgp.CheckDetachedSignature(el, bytes.NewReader(block.Bytes), block.ArmoredSignature.Body, nil)
 	var sigs []SignatureInfo
 	if err != nil {
@@ -987,7 +1110,9 @@ func VerifyCleartext(signedText string, keyring []StoredKey) (string, []Signatur
 	} else {
 		v := true
 		kid := strings.ToUpper(signer.PrimaryKey.KeyIdString())
-		sigs = append(sigs, SignatureInfo{KeyID: kid, Valid: &v, SignerName: firstIdentity(signer)})
+		info := SignatureInfo{KeyID: kid, Valid: &v, SignerName: firstIdentity(signer)}
+		enrichSignatureInfo(&info, kid, keyMap, time.Now())
+		sigs = append(sigs, info)
 	}
 	return string(block.Plaintext), sigs, nil
 }
@@ -1014,12 +1139,7 @@ func SignDetached(data []byte, signer StoredKey, pass string) (string, error) {
 
 // VerifyDetachedStream verifies a detached signature by streaming src without buffering the payload.
 func VerifyDetachedStream(src io.Reader, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo, error) {
-	var el openpgp.EntityList
-	for _, k := range keyring {
-		if ent, err := LoadEntityFromStoredKey(k, false); err == nil {
-			el = append(el, ent)
-		}
-	}
+	el, keyMap := buildPublicEntityList(keyring)
 	var signer *openpgp.Entity
 	var err error
 	if bytes.Contains(sigBytes, []byte("-----BEGIN PGP SIGNATURE-----")) {
@@ -1032,11 +1152,14 @@ func VerifyDetachedStream(src io.Reader, sigBytes []byte, keyring []StoredKey) (
 		return []SignatureInfo{{Valid: &v, Error: err.Error()}}, nil
 	}
 	v := true
-	return []SignatureInfo{{
-		KeyID:      strings.ToUpper(signer.PrimaryKey.KeyIdString()),
+	kid := strings.ToUpper(signer.PrimaryKey.KeyIdString())
+	info := SignatureInfo{
+		KeyID:      kid,
 		Valid:      &v,
 		SignerName: firstIdentity(signer),
-	}}, nil
+	}
+	enrichSignatureInfo(&info, kid, keyMap, time.Now())
+	return []SignatureInfo{info}, nil
 }
 
 func VerifyDetached(data, sigBytes []byte, keyring []StoredKey) ([]SignatureInfo, error) {

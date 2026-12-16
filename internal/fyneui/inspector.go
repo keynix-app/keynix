@@ -14,7 +14,9 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/cloud"
+	"github.com/keynix-app/keynix/internal/fsutil"
 	"github.com/keynix-app/keynix/internal/pgp"
 	"github.com/keynix-app/keynix/internal/vault"
 )
@@ -121,13 +123,22 @@ func (ui *AppUI) buildLocalItemInspector(entry cloud.LocalEntry) fyne.CanvasObje
 		tag = "PGP"
 	}
 
+	parentWritable := fsutil.IsDirWritable(filepath.Dir(entry.Path))
+	if entry.IsDirectory {
+		parentWritable = fsutil.IsDirWritable(entry.Path)
+	}
+
 	pill := ui.makePillBadge(tag, badgeCol, ColorLightText)
 	var badgeObj fyne.CanvasObject = pill
 	if encrypted {
 		badgeObj = container.NewHBox(widget.NewIcon(resLockIcon), pill)
 	}
+	if !parentWritable {
+		roPill := ui.makePillBadge("RO", ColorSwatchAmber, ColorLightText)
+		badgeObj = container.NewHBox(badgeObj, roPill)
+	}
 	metaCard := ui.makeCard(container.NewVBox(
-		container.NewHBox(badgeObj, ui.makeHeading(truncateMiddle(entry.Name, 26), 14)),
+		container.NewHBox(badgeObj, ui.makeHeading(truncateMiddle(entry.Name, 24), 14)),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Kích thước", "Size"), formatBytesHuman(entry.Size)), 12),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Cập nhật", "Modified"), entry.ModifiedTime), 12),
 		ui.makeMutedText(truncateMiddle(entry.Path, 38), 11),
@@ -148,7 +159,11 @@ func (ui *AppUI) buildLocalItemInspector(entry cloud.LocalEntry) fyne.CanvasObje
 		lower := strings.ToLower(entry.Name)
 		isPgp := strings.HasSuffix(lower, ".pgp") || strings.HasSuffix(lower, ".gpg") || strings.HasSuffix(lower, ".asc")
 		if isPgp {
-			decBtn := makePrimaryCTA(ui.tr("Giải mã & Mở Workspace", "Decrypt & Open"), theme.ConfirmIcon(), func() {
+			decLbl := ui.tr("Giải mã & Mở Workspace", "Decrypt & Open")
+			if !parentWritable {
+				decLbl = ui.tr("Giải mã vào Inbox cục bộ", "Decrypt to Local Inbox")
+			}
+			decBtn := makePrimaryCTA(decLbl, theme.ConfirmIcon(), func() {
 				ui.decryptLocalFileToWorkspace(entry.Path)
 			})
 			actions = append(actions, decBtn)
@@ -156,66 +171,100 @@ func (ui *AppUI) buildLocalItemInspector(entry cloud.LocalEntry) fyne.CanvasObje
 			encBtn := makePrimaryCTA(ui.tr("Mã hóa tệp này", "Encrypt File"), theme.DocumentSaveIcon(), func() {
 				ui.showEncryptConfigDialog([]string{entry.Path}, false)
 			})
-			signBtn := widget.NewButtonWithIcon(ui.tr("Ký tách rời (.sig.asc)", "Detached Sign (.sig.asc)"), theme.DocumentCreateIcon(), func() {
-				ui.signLocalFile(entry.Path)
-			})
-			actions = append(actions, encBtn, signBtn)
+			actions = append(actions, encBtn)
+			if parentWritable {
+				signBtn := widget.NewButtonWithIcon(ui.tr("Ký tách rời (.sig.asc)", "Detached Sign (.sig.asc)"), theme.DocumentCreateIcon(), func() {
+					ui.signLocalFile(entry.Path)
+				})
+				actions = append(actions, signBtn)
+			}
 		}
 
 		queueBtn := widget.NewButtonWithIcon(ui.tr("Thêm vào hàng đợi Batch", "Add to Batch Queue"), theme.ContentAddIcon(), func() {
 			ui.addBatchPaths([]string{entry.Path})
 		})
-		shredBtn := widget.NewButtonWithIcon(ui.tr("Hủy vĩnh viễn (Shred 2-pass)", "Secure Shred (2-pass)"), theme.DeleteIcon(), func() {
-			dialog.ShowConfirm(
-				ui.tr("Xác nhận hủy file?", "Confirm Secure Shred?"),
-				fmt.Sprintf(ui.tr("Ghi đè ngẫu nhiên + 0x00 và xóa vĩnh viễn:\n%s", "Overwrite & permanently delete:\n%s"), entry.Path),
-				func(ok bool) {
-					if !ok {
-						return
-					}
-					if err := cloud.ShredLocalFile(entry.Path); err != nil {
-						ui.showErr(err)
-						return
-					}
-					ui.store.AddHistory("shred", entry.Name, "success", "2-pass")
-					ui.selectedItem = nil
-					if ui.refreshLocal != nil {
-						ui.refreshLocal(filepath.Dir(entry.Path))
-					}
-					ui.refreshAll()
-					ui.notify(fmt.Sprintf(ui.tr("Đã hủy file %s", "Shredded %s"), entry.Name))
-				}, ui.win,
-			)
-		})
-		shredBtn.Importance = widget.LowImportance
-		actions = append(actions, queueBtn, shredBtn)
+		actions = append(actions, queueBtn)
+		if parentWritable {
+			shredBtn := widget.NewButtonWithIcon(ui.tr("Hủy vĩnh viễn (Shred 2-pass)", "Secure Shred (2-pass)"), theme.DeleteIcon(), func() {
+				dialog.ShowConfirm(
+					ui.tr("Xác nhận hủy file?", "Confirm Secure Shred?"),
+					fmt.Sprintf(ui.tr("Ghi đè ngẫu nhiên + 0x00 và xóa vĩnh viễn:\n%s", "Overwrite & permanently delete:\n%s"), entry.Path),
+					func(ok bool) {
+						if !ok {
+							return
+						}
+						if err := cloud.ShredLocalFile(entry.Path); err != nil {
+							ui.showErr(err)
+							return
+						}
+						ui.store.AddHistory("shred", entry.Name, "success", "2-pass")
+						ui.selectedItem = nil
+						if ui.refreshLocal != nil {
+							ui.refreshLocal(filepath.Dir(entry.Path))
+						}
+						ui.refreshAll()
+						ui.notify(fmt.Sprintf(ui.tr("Đã hủy file %s", "Shredded %s"), entry.Name))
+					}, ui.win,
+				)
+			})
+			shredBtn.Importance = widget.LowImportance
+			actions = append(actions, shredBtn)
+		}
 	}
 
 	return container.NewVBox(metaCard, widget.NewSeparator(), container.NewVBox(actions...))
 }
 
 func (ui *AppUI) buildCloudItemInspector(cf cloud.CloudFileEntry) fyne.CanvasObject {
-	badge := ui.makePillBadge(strings.ToUpper(cf.Provider), ColorSwatchSky, ColorLightText)
+	pills := []fyne.CanvasObject{ui.makePillBadge(strings.ToUpper(cf.Provider), ColorSwatchSky, ColorLightText)}
+	if cf.CanEdit != nil && !*cf.CanEdit {
+		pills = append(pills, ui.makePillBadge("RO", ColorSwatchAmber, ColorLightText))
+	} else if cf.Shared {
+		pills = append(pills, ui.makePillBadge(ui.tr("CHIA SẺ", "SHARED"), ColorSwatchMint, ColorLightText))
+	}
 	card := ui.makeCard(container.NewVBox(
-		container.NewHBox(badge, ui.makeHeading(truncateMiddle(cf.Name, 24), 14)),
+		container.NewHBox(pills...),
+		ui.makeHeading(truncateMiddle(cf.Name, 24), 14),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Kích thước", "Size"), formatBytesHuman(cf.Size)), 12),
 		ui.makeMutedText(fmt.Sprintf("MIME: %s", cf.MimeType), 11.5),
 		ui.makeMutedText(fmt.Sprintf("ID: %s", truncateMiddle(cf.ID, 30)), 11),
 	), nil)
 
-	dlDecBtn := makePrimaryCTA(ui.tr("Tải & Giải mã (Theo dõi)", "Download & Decrypt"), theme.DownloadIcon(), func() {
-		ui.downloadAndDecryptCloudFile(cf)
-	})
+	var actions []fyne.CanvasObject
+	if cf.IsFolder {
+		openBtn := makePrimaryCTA(ui.tr("Mở thư mục", "Open Folder"), theme.FolderOpenIcon(), func() {
+			if ui.openCloudFolder != nil {
+				target := cf.ID
+				if cf.Provider == "dropbox" {
+					target = cf.Path
+				}
+				ui.openCloudFolder(cf.Provider, target, cf.Name)
+			}
+		})
+		actions = append(actions, openBtn)
+	} else {
+		dlDecBtn := makePrimaryCTA(ui.tr("Tải & Giải mã (Theo dõi)", "Download & Decrypt"), theme.DownloadIcon(), func() {
+			ui.downloadAndDecryptCloudFile(cf)
+		})
+		importBtn := widget.NewButtonWithIcon(ui.tr("Tải & Nhập khóa PGP", "Import Key from File"), theme.AccountIcon(), func() {
+			ui.importKeyFromCloudFile(cf)
+		})
+		actions = append(actions, dlDecBtn, importBtn)
+	}
 
-	importBtn := widget.NewButtonWithIcon(ui.tr("Tải & Nhập khóa PGP", "Import Key from File"), theme.AccountIcon(), func() {
-		ui.importKeyFromCloudFile(cf)
+	shareBtn := widget.NewButtonWithIcon(ui.tr("Chia sẻ (Link / Email)...", "Share (Link / Email)..."), theme.ContentCopyIcon(), func() {
+		ui.showCloudShareDialog(cf)
 	})
+	actions = append(actions, shareBtn)
 
-	shareBtn := widget.NewButtonWithIcon(ui.tr("Tạo Link Chia sẻ Công khai", "Create Public Share Link"), theme.ContentCopyIcon(), func() {
-		ui.shareCloudFile(cf)
-	})
+	if cf.Provider == "google" || cf.Provider == "onedrive" {
+		permBtn := widget.NewButtonWithIcon(ui.tr("Quản lý quyền & Thu hồi...", "Permissions & Revoke..."), theme.VisibilityIcon(), func() {
+			ui.showGoogleDrivePermissionsDialog(cf)
+		})
+		actions = append(actions, permBtn)
+	}
 
-	return container.NewVBox(card, widget.NewSeparator(), dlDecBtn, importBtn, shareBtn)
+	return container.NewVBox(card, widget.NewSeparator(), container.NewVBox(actions...))
 }
 
 func (ui *AppUI) buildMonitoredItemInspector(m vault.MonitoredItem) fyne.CanvasObject {
@@ -225,12 +274,24 @@ func (ui *AppUI) buildMonitoredItemInspector(m vault.MonitoredItem) fyne.CanvasO
 		statusTxt = ui.tr("Đã sửa", "Modified")
 		statusBg = ColorSwatchCoral
 	}
-	card := ui.makeCard(container.NewVBox(
-		container.NewHBox(ui.makePillBadge(statusTxt, statusBg, ColorLightText), ui.makeHeading(truncateMiddle(m.DecryptedName, 22), 14)),
+	pills := []fyne.CanvasObject{ui.makePillBadge(statusTxt, statusBg, ColorLightText)}
+	if m.ReadOnly {
+		pills = append(pills, ui.makePillBadge(ui.tr("CHỈ ĐỌC", "READ-ONLY"), ColorSwatchAmber, ColorLightText))
+	}
+	rows := []fyne.CanvasObject{
+		container.NewHBox(pills...),
+		ui.makeHeading(truncateMiddle(m.DecryptedName, 24), 14),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Nguồn", "Source"), m.SourceName), 12),
 		ui.makeMutedText(fmt.Sprintf("%s: %s", ui.tr("Loại", "Type"), m.SourceType), 12),
 		ui.makeMutedWrap(fmt.Sprintf("%s: %s", ui.tr("Người nhận", "Recipients"), strings.Join(m.RecipientLabels, ", "))),
-	), nil)
+	}
+	if m.SignatureSummary != "" {
+		rows = append(rows, ui.makeMutedWrap(fmt.Sprintf("%s: %s", ui.tr("Chữ ký", "Signature"), m.SignatureSummary)))
+	}
+	if m.LocalOutputPath != "" {
+		rows = append(rows, ui.makeMutedWrap(fmt.Sprintf("%s: %s", ui.tr("Đã xuất tại", "Local copy"), m.LocalOutputPath)))
+	}
+	card := ui.makeCard(container.NewVBox(rows...), nil)
 
 	editBtn := makePrimaryCTA(ui.tr("Mở trình sửa Workspace", "Open in Editor"), theme.DocumentCreateIcon(), func() {
 		ui.switchNav("monitored")
@@ -291,6 +352,19 @@ func (ui *AppUI) buildKeyItemInspector(k pgp.StoredKey) fyne.CanvasObject {
 		ui.fyneApp.Clipboard().SetContent(k.PublicKeyArmored)
 		ui.notify(fmt.Sprintf(ui.tr("Đã sao chép Public Key %s", "Copied public key %s"), k.ID))
 	})
+	exportPubBtn := widget.NewButtonWithIcon(ui.tr("Xuất tệp .pub.asc vào thư mục...", "Export .pub.asc to Folder..."), theme.DocumentSaveIcon(), func() {
+		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
+			if err != nil || lu == nil {
+				return
+			}
+			written, eErr := app.ExportPublicKeyToDir(k, lu.Path())
+			if eErr != nil {
+				ui.showErr(eErr)
+				return
+			}
+			ui.notify(fmt.Sprintf(ui.tr("Đã xuất khóa -> %s", "Exported key -> %s"), written))
+		}, ui.win)
+	})
 	uploadBtn := widget.NewButtonWithIcon(ui.tr("Tải lên keys.openpgp.org", "Upload to Keyserver"), theme.UploadIcon(), func() {
 		armored := k.PublicKeyArmored
 		kid := k.ID
@@ -306,7 +380,7 @@ func (ui *AppUI) buildKeyItemInspector(k pgp.StoredKey) fyne.CanvasObject {
 			})
 		}()
 	})
-	return container.NewVBox(card, identityCard, trustCard, widget.NewSeparator(), inspectBtn, copyPubBtn, uploadBtn)
+	return container.NewVBox(card, identityCard, trustCard, widget.NewSeparator(), inspectBtn, copyPubBtn, exportPubBtn, uploadBtn)
 }
 
 func (ui *AppUI) buildBatchQueueInspector() fyne.CanvasObject {

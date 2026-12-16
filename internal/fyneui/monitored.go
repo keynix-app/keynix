@@ -3,6 +3,7 @@ package fyneui
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,17 +28,22 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 	monitorEditor.SetMinRowsVisible(13)
 	monitorEditor.OnChanged = func(string) { ui.store.Touch() }
 
+	var encryptBackBtn, saveCopyBtn *widget.Button
 	var monitoredItems []vault.MonitoredItem
 	monitoredList := widget.NewList(
 		func() int { return len(monitoredItems) },
 		func() fyne.CanvasObject { return widget.NewLabel("mon") },
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			m := monitoredItems[id]
+			ro := ""
+			if m.ReadOnly {
+				ro = " [RO]"
+			}
 			dirty := ""
 			if m.IsDirty {
 				dirty = " [Modified]"
 			}
-			obj.(*widget.Label).SetText(fmt.Sprintf("%s (%s)%s", m.DecryptedName, m.SourceType, dirty))
+			obj.(*widget.Label).SetText(fmt.Sprintf("%s (%s)%s%s", m.DecryptedName, m.SourceType, ro, dirty))
 		},
 	)
 
@@ -45,7 +51,31 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		selectedMonitorID = m.ID
 		raw, _ := base64.StdEncoding.DecodeString(m.ContentBytesBase64)
 		monitorEditor.SetText(string(raw))
-		monitorMeta.SetText(fmt.Sprintf("%s -> %s | Source: %s | Recipients: %s", m.SourceName, m.DecryptedName, m.SourceType, strings.Join(m.RecipientLabels, ", ")))
+		modeTxt := ui.tr("Hai chiều (RW)", "Read-Write")
+		if m.ReadOnly {
+			modeTxt = ui.tr("CHỈ ĐỌC (RO)", "READ-ONLY (RO)")
+		}
+		meta := fmt.Sprintf("%s -> %s | %s: %s | %s", m.SourceName, m.DecryptedName, ui.tr("Nguồn", "Source"), m.SourceType, modeTxt)
+		if len(m.RecipientLabels) > 0 {
+			meta += " | " + ui.tr("Người nhận: ", "Recipients: ") + strings.Join(m.RecipientLabels, ", ")
+		}
+		if m.SignatureSummary != "" {
+			meta += "\n" + ui.tr("Chữ ký: ", "Signature: ") + m.SignatureSummary
+		}
+		if m.LocalOutputPath != "" {
+			meta += "\n" + ui.tr("Đã lưu tại: ", "Saved at: ") + m.LocalOutputPath
+		}
+		monitorMeta.SetText(meta)
+		if encryptBackBtn != nil {
+			if m.ReadOnly {
+				encryptBackBtn.Disable()
+			} else {
+				encryptBackBtn.Enable()
+			}
+		}
+		if saveCopyBtn != nil {
+			saveCopyBtn.Enable()
+		}
 		mc := m
 		ui.setSelectedItem(&InspectorItem{
 			Kind:      "monitored",
@@ -93,7 +123,7 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		ui.notify(ui.tr("Đã lưu nháp vào Vault.", "Draft saved to vault."))
 	})
 
-	encryptBackBtn := makePrimaryCTA(ui.tr("Encrypt Back về nguồn", "Encrypt Back to Source"), theme.DocumentSaveIcon(), func() {
+	encryptBackWrap := makePrimaryCTA(ui.tr("Encrypt Back về nguồn", "Encrypt Back to Source"), theme.DocumentSaveIcon(), func() {
 		if selectedMonitorID == "" {
 			return
 		}
@@ -125,7 +155,8 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 				missing = append(missing, rid)
 			}
 		}
-		reEncrypt := func(sym string) {
+		var executeBack func(sym string, forceConflict bool)
+		executeBack = func(sym string, forceConflict bool) {
 			plainBytes := []byte(monitorEditor.Text)
 			targetCopy := *target
 			recsCopy := append([]pgp.StoredKey(nil), recs...)
@@ -134,6 +165,22 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 			backend, hasCloud := cloud.GetBackend(targetCopy.SourceType)
 
 			finishUI := func(appSvc *app.Service, res app.EncryptBackResult, ebErr error) {
+				if errors.Is(ebErr, app.ErrEncryptBackConflict) {
+					dialog.ShowConfirm(
+						ui.tr("Phát hiện xung đột phiên bản!", "Version Conflict Detected!"),
+						ui.tr(
+							"Tệp nguồn đã bị người khác chỉnh sửa sau khi bạn giải mã.\nBạn có muốn GHI ĐÈ lên bản mới nhất trên nguồn không? (Chọn Không để giữ nguyên hoặc Lưu bản sao cục bộ.)",
+							"The source file changed after you decrypted it.\nOverwrite the remote/disk version anyway? (Choose No to keep it intact or Save Local Copy.)",
+						),
+						func(overwrite bool) {
+							if overwrite {
+								executeBack(sym, true)
+							}
+						},
+						ui.win,
+					)
+					return
+				}
 				if ebErr != nil {
 					ui.showErr(ebErr)
 					return
@@ -169,12 +216,13 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 			appSvc := app.NewService(ui.store, nil)
 			if !hasCloud {
 				res, ebErr := appSvc.EncryptBackMonitored(context.Background(), app.EncryptBackRequest{
-					Target:     targetCopy,
-					PlainBytes: plainBytes,
-					Recipients: recsCopy,
-					Symmetric:  sym,
-					UseArmor:   useArmor,
-					Compress:   compress,
+					Target:                 targetCopy,
+					PlainBytes:             plainBytes,
+					Recipients:             recsCopy,
+					Symmetric:              sym,
+					UseArmor:               useArmor,
+					Compress:               compress,
+					ForceOverwriteConflict: forceConflict,
 				})
 				finishUI(appSvc, res, ebErr)
 				return
@@ -188,19 +236,23 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 					return
 				}
 				res, ebErr := appSvc.EncryptBackMonitored(context.Background(), app.EncryptBackRequest{
-					Target:       targetCopy,
-					PlainBytes:   plainBytes,
-					Recipients:   recsCopy,
-					Symmetric:    sym,
-					UseArmor:     useArmor,
-					Compress:     compress,
-					CloudBackend: backend,
-					CloudAuth:    auth,
+					Target:                 targetCopy,
+					PlainBytes:             plainBytes,
+					Recipients:             recsCopy,
+					Symmetric:              sym,
+					UseArmor:               useArmor,
+					Compress:               compress,
+					CloudBackend:           backend,
+					CloudAuth:              auth,
+					ForceOverwriteConflict: forceConflict,
 				})
 				fyne.Do(func() {
 					finishUI(appSvc, res, ebErr)
 				})
 			}()
+		}
+		reEncrypt := func(sym string) {
+			executeBack(sym, false)
 		}
 		if target.IsSymmetric || len(recs) == 0 {
 			ui.promptPassphrase(ui.tr("Passphrase đối xứng cho Encrypt Back", "Symmetric Passphrase for Encrypt Back"), reEncrypt)
@@ -222,28 +274,68 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 			}
 		}, ui.win)
 	})
+	if c, ok := encryptBackWrap.(*fyne.Container); ok && len(c.Objects) > 1 {
+		encryptBackBtn, _ = c.Objects[1].(*widget.Button)
+	}
+
+	saveCopyBtn = widget.NewButtonWithIcon(ui.tr("Lưu bản sao...", "Save Local Copy..."), theme.DownloadIcon(), func() {
+		if selectedMonitorID == "" {
+			return
+		}
+		dialog.ShowFileSave(func(wc fyne.URIWriteCloser, err error) {
+			if err != nil || wc == nil {
+				return
+			}
+			_, wErr := wc.Write([]byte(monitorEditor.Text))
+			cErr := wc.Close()
+			if wErr != nil {
+				ui.showErr(wErr)
+				return
+			}
+			if cErr != nil {
+				ui.showErr(cErr)
+				return
+			}
+			ui.notify(ui.tr("Đã lưu bản sao cục bộ.", "Local copy saved."))
+		}, ui.win)
+	})
+	saveCopyBtn.Disable()
 
 	removeBtn := widget.NewButtonWithIcon(ui.tr("Bỏ theo dõi", "Stop Monitoring"), theme.DeleteIcon(), func() {
 		if selectedMonitorID == "" {
 			return
 		}
-		if uErr := ui.store.Update(func(d *vault.VaultData) error {
-			next := make([]vault.MonitoredItem, 0, len(d.Monitored))
-			for _, m := range d.Monitored {
-				if m.ID != selectedMonitorID {
-					next = append(next, m)
-				}
+		targetID := selectedMonitorID
+		itemName := targetID
+		for _, m := range monitoredItems {
+			if m.ID == targetID && m.SourceName != "" {
+				itemName = m.SourceName
+				break
 			}
-			d.Monitored = next
-			return nil
-		}); uErr != nil {
-			ui.showErr(uErr)
-			return
 		}
-		selectedMonitorID = ""
-		monitorEditor.SetText("")
-		ui.selectedItem = nil
-		ui.refreshAll()
+		msg := fmt.Sprintf(
+			ui.tr("Bỏ theo dõi \"%s\"? Các chỉnh sửa nháp chưa Encrypt Back trong mục này sẽ không còn được theo dõi.", "Stop monitoring \"%s\"? Any unsaved vault drafts for this item will be discarded."),
+			itemName,
+		)
+		ui.confirmDanger(ui.tr("Bỏ theo dõi đồng bộ?", "Stop Monitoring Item?"), msg, ui.tr("Bỏ theo dõi", "Stop Monitoring"), func() {
+			if uErr := ui.store.Update(func(d *vault.VaultData) error {
+				next := make([]vault.MonitoredItem, 0, len(d.Monitored))
+				for _, m := range d.Monitored {
+					if m.ID != targetID {
+						next = append(next, m)
+					}
+				}
+				d.Monitored = next
+				return nil
+			}); uErr != nil {
+				ui.showErr(uErr)
+				return
+			}
+			selectedMonitorID = ""
+			monitorEditor.SetText("")
+			ui.selectedItem = nil
+			ui.refreshAll()
+		})
 	})
 
 	ui.refreshFns = append(ui.refreshFns, func() {
@@ -265,7 +357,7 @@ func (ui *AppUI) buildMonitoredView() fyne.CanvasObject {
 		ui.makeCard(container.NewBorder(ui.makeHeading(ui.tr("Danh sách đang theo dõi", "Monitored Sync Items"), 14), nil, nil, nil, monitoredList), nil),
 		ui.makeCard(container.NewBorder(
 			monitorMeta,
-			container.NewHBox(saveDraftBtn, encryptBackBtn, removeBtn),
+			container.NewHBox(saveDraftBtn, encryptBackWrap, saveCopyBtn, removeBtn),
 			nil, nil,
 			monitorEditor,
 		), nil),

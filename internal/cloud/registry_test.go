@@ -75,6 +75,14 @@ func TestOAuthDriveFileScopeAndTokenRefresh(t *testing.T) {
 	if err != nil || !strings.Contains(minURL, "drive.file") {
 		t.Fatalf("expected drive.file scope, got err=%v url=%q", err, minURL)
 	}
+	_, roURL, err := buildOAuthAuthURLWithScope("google", "cid-1", "http://127.0.0.1:9999/cb", "st", "ch", "drive.readonly")
+	if err != nil || !strings.Contains(roURL, "drive.readonly") {
+		t.Fatalf("expected drive.readonly scope, got err=%v url=%q", err, roURL)
+	}
+	odProv, odURL, err := buildOAuthAuthURLWithScope("onedrive", "ms-cid", "http://127.0.0.1:9999/cb", "st", "ch", "Files.Read.All")
+	if err != nil || odProv != "onedrive" || !strings.Contains(odURL, "Files.Read.All") {
+		t.Fatalf("expected onedrive Files.Read.All scope, got prov=%q err=%v url=%q", odProv, err, odURL)
+	}
 
 	var gotGrant, gotRefresh string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

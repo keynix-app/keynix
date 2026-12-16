@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -403,9 +404,23 @@ func TestSettingsAndNotepadUIIntegration(t *testing.T) {
 		t.Fatalf("expected monitored item marked dirty after save draft, got %+v", snap.Monitored)
 	}
 	test.Tap(removeBtn)
+	snapBeforeConfirm, _ := ui.store.Snapshot()
+	if len(snapBeforeConfirm.Monitored) != 1 {
+		t.Fatalf("expected monitored item kept until Stop Monitoring is confirmed")
+	}
+	confirmOverlay := ui.win.Canvas().Overlays().Top()
+	if confirmOverlay == nil {
+		t.Fatalf("expected confirm dialog after Stop Monitoring")
+	}
+	for _, o := range test.LaidOutObjects(confirmOverlay) {
+		if b, ok := o.(*widget.Button); ok && b.Importance == widget.HighImportance {
+			test.Tap(b)
+			break
+		}
+	}
 	snapAfterRemove, _ := ui.store.Snapshot()
 	if len(snapAfterRemove.Monitored) != 0 {
-		t.Fatalf("expected monitored item removed after Stop Monitoring")
+		t.Fatalf("expected monitored item removed after confirming Stop Monitoring")
 	}
 
 	// Quick search, history clear, import dialog, and create-key dialog
@@ -424,11 +439,24 @@ func TestSettingsAndNotepadUIIntegration(t *testing.T) {
 	for _, o := range test.LaidOutObjects(topHist) {
 		if b, ok := o.(*widget.Button); ok && b.Text == "Clear History" {
 			test.Tap(b)
+			break
+		}
+	}
+	snapHistBeforeConfirm, _ := ui.store.Snapshot()
+	if len(snapHistBeforeConfirm.History) == 0 {
+		t.Fatalf("expected history preserved until confirmed")
+	}
+	if histConfirm := ui.win.Canvas().Overlays().Top(); histConfirm != nil && histConfirm != topHist {
+		for _, o := range test.LaidOutObjects(histConfirm) {
+			if b, ok := o.(*widget.Button); ok && b.Importance == widget.HighImportance {
+				test.Tap(b)
+				break
+			}
 		}
 	}
 	snapHist, _ := ui.store.Snapshot()
 	if len(snapHist.History) != 0 {
-		t.Fatalf("expected history cleared, got %d items", len(snapHist.History))
+		t.Fatalf("expected history cleared after confirm, got %d items", len(snapHist.History))
 	}
 	topHist.Hide()
 
@@ -640,5 +668,202 @@ func TestRevokeKeyDialogAndMonitoredEncryptBack(t *testing.T) {
 	snapRev, _ := ui.store.Snapshot()
 	if len(snapRev.Keyring) != 1 || !snapRev.Keyring[0].Revoked {
 		t.Fatalf("expected key marked revoked in vault keyring, got %+v", snapRev.Keyring)
+	}
+}
+
+func TestReadOnlyShareUIAndTrustedMountAllowlist(t *testing.T) {
+	ui, _, cleanup := setupTestExplorerApp(t, "list")
+	defer cleanup()
+
+	sk, err := pgp.GenerateKeyPair("NFS Partner", "partner@example.com", "", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.store.UpsertKeys([]pgp.StoredKey{sk}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mount external shared dir into Vault allowlist and browse it via refreshLocal.
+	sharedDir := filepath.Join(t.TempDir(), "nfs-shared-ro")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedDir, "alice.pub.asc"), []byte(sk.PublicKeyArmored), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.addTrustedSharedDir(sharedDir); err != nil {
+		t.Fatalf("addTrustedSharedDir failed: %v", err)
+	}
+	ui.refreshAll()
+	ui.switchNav("local")
+	ui.refreshLocal(sharedDir)
+	if ui.activeLocalDir != sharedDir {
+		t.Fatalf("expected activeLocalDir=%s, got %s", sharedDir, ui.activeLocalDir)
+	}
+
+	// Read-only monitored item must disable Encrypt Back and enable Save Local Copy.
+	enc, err := pgp.EncryptBytes([]byte("ro content"), "ro.txt", []pgp.StoredKey{sk}, "", &sk, "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decOut, err := pgp.DecryptBytes(enc, []pgp.StoredKey{sk}, map[string]string{sk.ID: ""}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roID := ui.addMonitoredItemWithOpts(
+		filepath.Join(sharedDir, "ro.txt.pgp"),
+		"ro.txt",
+		"local-file",
+		"", "", "", "",
+		pgp.ComputeSHA256(enc),
+		decOut,
+		MonitoredItemOpts{ReadOnly: true, LocalOutputPath: filepath.Join(ui.resolveLocalInboxDir(), "ro.txt")},
+	)
+	ui.refreshAll()
+	ui.switchNav("monitored")
+	ui.openMonitorEditor(roID)
+
+	var encBackBtn, saveCopyBtn *widget.Button
+	walkCanvasObjects(ui.monitoredView, func(o fyne.CanvasObject) {
+		if b, ok := o.(*widget.Button); ok {
+			switch b.Text {
+			case "Encrypt Back to Source":
+				encBackBtn = b
+			case "Save Local Copy...":
+				saveCopyBtn = b
+			}
+		}
+	})
+	if encBackBtn == nil || saveCopyBtn == nil {
+		t.Fatalf("expected Encrypt Back and Save Local Copy buttons")
+	}
+	if !encBackBtn.Disabled() {
+		t.Fatalf("expected Encrypt Back to be disabled for ReadOnly monitored item")
+	}
+	if saveCopyBtn.Disabled() {
+		t.Fatalf("expected Save Local Copy to be enabled for ReadOnly monitored item")
+	}
+
+	if err := ui.removeTrustedSharedDir(sharedDir); err != nil {
+		t.Fatalf("removeTrustedSharedDir failed: %v", err)
+	}
+	snap, _ := ui.store.Snapshot()
+	if len(snap.Settings.TrustedSharedDirs) != 0 {
+		t.Fatalf("expected shared dir removed, got %+v", snap.Settings.TrustedSharedDirs)
+	}
+}
+
+func TestLocalDirAutoRefreshWatcher(t *testing.T) {
+	prev := localDirWatchInterval
+	localDirWatchInterval = 15 * time.Millisecond
+	t.Cleanup(func() { localDirWatchInterval = prev })
+
+	ui, _, cleanup := setupTestExplorerApp(t, "list")
+	defer cleanup()
+	defer ui.stopLocalWatcher()
+
+	sharedDir := filepath.Join(t.TempDir(), "watched-nfs")
+	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ui.addTrustedSharedDir(sharedDir); err != nil {
+		t.Fatal(err)
+	}
+	ui.switchNav("local")
+	ui.refreshLocal(sharedDir)
+
+	var reloads atomic.Int32
+	origReload := ui.reloadLocal
+	ui.reloadLocal = func() {
+		reloads.Add(1)
+		origReload()
+	}
+	ui.startLocalWatcher()
+
+	// Wait past first baseline tick, then write a remote file into sharedDir.
+	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(sharedDir, "incoming.pdf.pgp"), []byte("cipher"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if reloads.Load() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if reloads.Load() == 0 {
+		t.Fatalf("expected local dir watcher to auto-reload when new file arrives")
+	}
+}
+
+func TestSearchableRecipientPickerPreservesHiddenSelections(t *testing.T) {
+	ui, _, cleanup := setupTestExplorerApp(t, "list")
+	defer cleanup()
+
+	alice := pgp.StoredKey{ID: "AAAA1111AAAA1111", PrimaryUserID: "Alice <alice@example.com>", Email: "alice@example.com", Tags: []string{"Finance"}}
+	bob := pgp.StoredKey{ID: "BBBB2222BBBB2222", PrimaryUserID: "Bob <bob@example.com>", Email: "bob@example.com", Alias: "CFO Bob"}
+	carol := pgp.StoredKey{ID: "CCCC3333CCCC3333", PrimaryUserID: "Carol <carol@example.com>", Email: "carol@example.com"}
+
+	picker := ui.newSearchableRecipientPicker([]pgp.StoredKey{alice, bob, carol}, 120)
+
+	// Filter by #Finance tag, select Alice.
+	picker.SearchEntry.SetText("#finance")
+	if len(picker.Checks.Options) != 1 {
+		t.Fatalf("expected 1 match for #finance, got %v", picker.Checks.Options)
+	}
+	picker.Checks.SetSelected(picker.Checks.Options)
+
+	// Filter by alias "CFO", select Bob; Alice must STAY selected even though hidden.
+	picker.SearchEntry.SetText("cfo")
+	if len(picker.Checks.Options) != 1 {
+		t.Fatalf("expected 1 match for cfo, got %v", picker.Checks.Options)
+	}
+	picker.Checks.SetSelected(picker.Checks.Options)
+
+	picker.SearchEntry.SetText("")
+	got := picker.SelectedIDs()
+	if len(got) != 2 || got[0] != alice.ID || got[1] != bob.ID {
+		t.Fatalf("expected Alice and Bob selected across filter switches, got %v", got)
+	}
+}
+
+func TestConfirmDangerCancelAndConfirm(t *testing.T) {
+	ui, _, cleanup := setupTestExplorerApp(t, "list")
+	defer cleanup()
+
+	ran := false
+	ui.confirmDanger("Danger", "Proceed with action?", "Proceed", func() {
+		ran = true
+	})
+	ov := ui.win.Canvas().Overlays().Top()
+	if ov == nil {
+		t.Fatalf("expected confirmation sheet overlay")
+	}
+	for _, o := range test.LaidOutObjects(ov) {
+		if b, ok := o.(*widget.Button); ok && b.Text == "Cancel" {
+			test.Tap(b)
+			break
+		}
+	}
+	if ran {
+		t.Fatalf("expected cancel to skip dangerous callback")
+	}
+
+	ui.confirmDanger("Danger", "Proceed with action?", "Proceed", func() {
+		ran = true
+	})
+	ov2 := ui.win.Canvas().Overlays().Top()
+	if ov2 == nil {
+		t.Fatalf("expected confirmation sheet overlay on second prompt")
+	}
+	for _, o := range test.LaidOutObjects(ov2) {
+		if b, ok := o.(*widget.Button); ok && b.Importance == widget.HighImportance {
+			test.Tap(b)
+			break
+		}
+	}
+	if !ran {
+		t.Fatalf("expected confirm button to execute dangerous callback")
 	}
 }

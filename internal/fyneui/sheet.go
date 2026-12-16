@@ -95,6 +95,20 @@ func (ui *AppUI) newConfirmSheet(title, confirm, dismiss string, body fyne.Canva
 	return s
 }
 
+// confirmDanger prompts the user with localized Confirm/Cancel controls before
+// running a destructive or irreversible action.
+func (ui *AppUI) confirmDanger(title, message, confirmLabel string, onConfirm func()) {
+	msg := widget.NewLabel(message)
+	msg.Wrapping = fyne.TextWrapWord
+	d := ui.newConfirmSheet(title, confirmLabel, ui.tr("Hủy", "Cancel"), msg, func(ok bool) {
+		if ok && onConfirm != nil {
+			onConfirm()
+		}
+	})
+	d.Resize(fyne.NewSize(460, 195))
+	d.Show()
+}
+
 // newFormSheet mirrors dialog.NewForm: the confirm button is enabled only while every
 // item validates.
 func (ui *AppUI) newFormSheet(title, confirm, dismiss string, items []*widget.FormItem, cb func(bool)) *sheet {
@@ -173,8 +187,8 @@ func (ui *AppUI) showRecoveryKeySheet(code string, onDone func()) {
 		ui.copySensitive(code)
 	})
 	note := widget.NewLabel(ui.tr(
-		"Dùng mã này để mở vault nếu mất Security Key. Mã chỉ hiện một lần.",
-		"Use this code to open the vault if you lose your Security Key. It is shown only once.",
+		"Dùng mã này để mở vault nếu QUÊN MẬT KHẨU CHÍNH hoặc mất Security Key. Mã chỉ hiện một lần duy nhất — tuyệt đối KHÔNG lưu chung thư mục với vault.enc hay đưa lên Cloud chưa mã hóa.",
+		"Use this one-time code to unlock the vault if you forget your Master Password or lose your Security Key. Shown once only — never store it unencrypted near vault.enc or on public cloud.",
 	))
 	note.Wrapping = fyne.TextWrapWord
 

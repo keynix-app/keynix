@@ -106,7 +106,8 @@ func (ui *AppUI) showVaultGate() {
 	pass1 := widget.NewPasswordEntry()
 	pass2 := widget.NewPasswordEntry()
 	pinEntry := widget.NewPasswordEntry()
-	// Create screen: optionally protect the new vault with a FIDO2 key from the start.
+	// Create screen: opt-in recovery key for forgotten password, and optional FIDO2 2FA.
+	createRecCheck := widget.NewCheck(ui.tr("Tạo Mã khôi phục phòng quên mật khẩu (hiện 1 lần)", "Create one-time Recovery Key for forgotten password"), nil)
 	useKey := widget.NewCheck(ui.tr("Thêm Security Key (FIDO2)", "Add a Security Key (FIDO2)"), nil)
 
 	btnText := ui.tr("Mở khóa", "Unlock")
@@ -155,6 +156,16 @@ func (ui *AppUI) showVaultGate() {
 			}
 			if err := ui.createVault(pass1.Text); err != nil {
 				msg.errorText(i18n.LocalizeError(err, ui.lang()))
+				return
+			}
+			if createRecCheck.Checked {
+				recCode, rErr := ui.store.GenerateRecoveryKey(pass1.Text)
+				if rErr != nil {
+					ui.showMainWorkspace()
+					ui.showErr(rErr)
+					return
+				}
+				ui.showRecoveryKeySheet(recCode, ui.showMainWorkspace)
 				return
 			}
 			ui.showMainWorkspace()
@@ -215,15 +226,18 @@ func (ui *AppUI) showVaultGate() {
 		pinEntry.Hide()
 		useKey.OnChanged = func(on bool) {
 			if on {
+				createRecCheck.SetChecked(true)
+				createRecCheck.Disable()
 				pinEntry.Show()
 				submitBtn.SetText(ui.tr("Tạo vault & chạm Security Key", "Create vault & touch Security Key"))
 			} else {
+				createRecCheck.Enable()
 				pinEntry.Hide()
 				submitBtn.SetText(btnText)
 			}
 			ui.win.Content().Refresh() // re-layout for the shown/hidden PIN field
 		}
-		fields = append(fields, pass1, pwMeter, pass2, useKey, pinEntry)
+		fields = append(fields, pass1, pwMeter, pass2, createRecCheck, useKey, pinEntry)
 	} else {
 		pass1.SetPlaceHolder(ui.tr("Mật khẩu chính", "Master Password"))
 		fields = append(fields, pass1)
@@ -240,7 +254,7 @@ func (ui *AppUI) showVaultGate() {
 
 	links := []fyne.CanvasObject{layout.NewSpacer(), ui.gateLangSelect()}
 	if initialized && hasRecovery {
-		recBtn := widget.NewButton(ui.tr("Mất Security Key?", "Lost your Security Key?"), ui.showRecoveryUnlockDialog)
+		recBtn := widget.NewButton(ui.tr("Quên mật khẩu / Khôi phục?", "Forgot password / Recover?"), ui.showRecoveryUnlockDialog)
 		recBtn.Importance = widget.LowImportance
 		links = append(links, recBtn)
 	}

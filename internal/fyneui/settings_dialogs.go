@@ -112,15 +112,22 @@ func (ui *AppUI) showHistoryDialog() {
 		},
 	)
 	clearBtn := widget.NewButton(ui.tr("Xóa lịch sử", "Clear History"), func() {
-		if uErr := ui.store.Update(func(d *vault.VaultData) error {
-			d.History = []vault.HistoryEntry{}
-			return nil
-		}); uErr != nil {
-			ui.showErr(uErr)
-			return
-		}
-		snap.History = nil
-		list.Refresh()
+		ui.confirmDanger(
+			ui.tr("Xóa toàn bộ lịch sử?", "Clear Operation History?"),
+			ui.tr("Thao tác này sẽ xóa vĩnh viễn toàn bộ nhật ký kiểm toán thao tác trong vault. Tiếp tục?", "This will permanently delete all recorded audit history entries from your vault. Continue?"),
+			ui.tr("Xóa lịch sử", "Clear History"),
+			func() {
+				if uErr := ui.store.Update(func(d *vault.VaultData) error {
+					d.History = []vault.HistoryEntry{}
+					return nil
+				}); uErr != nil {
+					ui.showErr(uErr)
+					return
+				}
+				snap.History = nil
+				list.Refresh()
+			},
+		)
 	})
 	content := container.NewBorder(nil, clearBtn, nil, nil, list)
 	d := ui.newSheet(ui.tr("Lịch sử thao tác", "Operation History"), content, ui.tr("Đóng", "Close"))
@@ -193,6 +200,61 @@ func (ui *AppUI) showSettingsDialog() {
 
 	compCheck := widget.NewCheck(ui.tr("Nén dữ liệu (Zlib)", "Compress before encrypting (Zlib)"), nil)
 	compCheck.SetChecked(s.DefaultCompress)
+
+	strictSignerCheck := widget.NewCheck(ui.tr("Bắt buộc chữ ký hợp lệ từ khóa trong Kho khóa khi giải mã", "Require valid known signer when decrypting"), nil)
+	strictSignerCheck.SetChecked(s.RequireTrustedSigner)
+
+	inboxEntry := widget.NewEntry()
+	inboxEntry.SetText(s.LocalInboxDir)
+	inboxEntry.SetPlaceHolder(ui.resolveLocalInboxDir())
+	browseInboxBtn := widget.NewButtonWithIcon(ui.tr("Chọn...", "Browse..."), theme.FolderOpenIcon(), func() {
+		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
+			if err == nil && lu != nil {
+				inboxEntry.SetText(lu.Path())
+			}
+		}, ui.win)
+	})
+
+	sharedDirs := append([]string(nil), s.TrustedSharedDirs...)
+	sharedListBox := container.NewVBox()
+	var renderSharedDirs func()
+	renderSharedDirs = func() {
+		if len(sharedDirs) == 0 {
+			sharedListBox.Objects = []fyne.CanvasObject{ui.makeMutedWrap(ui.tr("Chưa gắn thư mục chia sẻ nào ngoài $HOME (ví dụ: /mnt/nfs/share).", "No external shared folders mounted yet (e.g. /mnt/nfs/share)."))}
+			sharedListBox.Refresh()
+			return
+		}
+		var rows []fyne.CanvasObject
+		for i, p := range sharedDirs {
+			idx := i
+			pathStr := p
+			rmBtn := widget.NewButtonWithIcon("", theme.DeleteIcon(), func() {
+				sharedDirs = append(sharedDirs[:idx], sharedDirs[idx+1:]...)
+				renderSharedDirs()
+			})
+			rmBtn.Importance = widget.LowImportance
+			rows = append(rows, container.NewBorder(nil, nil, nil, rmBtn, ui.makeMutedText(pathStr, 12)))
+		}
+		sharedListBox.Objects = rows
+		sharedListBox.Refresh()
+	}
+	renderSharedDirs()
+
+	addSharedBtn := widget.NewButtonWithIcon(ui.tr("Gắn thư mục chia sẻ...", "Mount Shared Folder..."), theme.FolderNewIcon(), func() {
+		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
+			if err != nil || lu == nil {
+				return
+			}
+			p := lu.Path()
+			for _, cur := range sharedDirs {
+				if cur == p {
+					return
+				}
+			}
+			sharedDirs = append(sharedDirs, p)
+			renderSharedDirs()
+		}, ui.win)
+	})
 
 	autoUpdateCheck := widget.NewCheck(ui.tr("Tự kiểm tra cập nhật", "Check for updates automatically"), nil)
 	autoUpdateCheck.SetChecked(!s.DisableUpdateCheck)
@@ -340,25 +402,32 @@ func (ui *AppUI) showSettingsDialog() {
 		pw := hwMasterPwEntry.Text
 		pin := fidoPinEntry.Text
 		devPath := selectedDevPath()
-		hwStatusLbl.SetText(ui.tr("Xác nhận — hãy chạm vào Security Key đã đăng ký...", "Confirming — please touch your registered Security Key..."))
-		setBusy(true)
-		go func() {
-			dErr := ui.store.DisableHardware2FA(pw, pin, devPath)
-			fyne.Do(func() {
-				if dErr != nil {
-					setBusy(false)
-					hwStatusLbl.SetText(i18n.LocalizeError(dErr, ui.lang()))
-					ui.showErr(dErr)
-					return
-				}
-				hwEnabled = false
-				setBusy(false)
-				changePwBtn.Enable()
-				hwMasterPwEntry.SetText("")
-				fidoPinEntry.SetText("")
-				hwStatusLbl.SetText(ui.tr("Đã tắt FIDO2 2FA. Mã khôi phục cũ không còn hiệu lực.", "FIDO2 2FA disabled. The old Recovery Key no longer works."))
-			})
-		}()
+		ui.confirmDanger(
+			ui.tr("Tắt bảo vệ phần cứng FIDO2?", "Disable FIDO2 Hardware 2FA?"),
+			ui.tr("Sau khi tắt, vault chỉ còn bảo vệ bằng mật khẩu chính và Mã khôi phục FIDO2 cũ sẽ bị vô hiệu hóa. Bạn vẫn sẽ cần chạm vào Security Key để xác nhận.", "Disabling FIDO2 2FA removes hardware protection and invalidates the old FIDO2 Recovery Key. You will still need to touch your Security Key to confirm."),
+			ui.tr("Tiếp tục tắt FIDO2", "Disable FIDO2 2FA"),
+			func() {
+				hwStatusLbl.SetText(ui.tr("Xác nhận — hãy chạm vào Security Key đã đăng ký...", "Confirming — please touch your registered Security Key..."))
+				setBusy(true)
+				go func() {
+					dErr := ui.store.DisableHardware2FA(pw, pin, devPath)
+					fyne.Do(func() {
+						if dErr != nil {
+							setBusy(false)
+							hwStatusLbl.SetText(i18n.LocalizeError(dErr, ui.lang()))
+							ui.showErr(dErr)
+							return
+						}
+						hwEnabled = false
+						setBusy(false)
+						changePwBtn.Enable()
+						hwMasterPwEntry.SetText("")
+						fidoPinEntry.SetText("")
+						hwStatusLbl.SetText(ui.tr("Đã tắt FIDO2 2FA. Mã khôi phục cũ không còn hiệu lực.", "FIDO2 2FA disabled. The old Recovery Key no longer works."))
+					})
+				}()
+			},
+		)
 	})
 	setBusy(false)
 
@@ -378,7 +447,15 @@ func (ui *AppUI) showSettingsDialog() {
 	crypto := widget.NewForm(
 		widget.NewFormItem(ui.tr("Lưu tạm passphrase", "Cache passphrase"), cacheSelect),
 		widget.NewFormItem(ui.tr("Tự xóa Clipboard", "Auto-clear clipboard"), clipSelect),
-		widget.NewFormItem(ui.tr("Mặc định", "Defaults"), container.NewVBox(armorCheck, compCheck)),
+		widget.NewFormItem(ui.tr("Mặc định", "Defaults"), container.NewVBox(armorCheck, compCheck, strictSignerCheck)),
+	)
+
+	sharingTab := container.NewVBox(
+		ui.section(ui.tr("Inbox giải mã (khi nguồn chỉ đọc / NFS RO)", "Local Decrypt Inbox (for Read-Only / NFS RO)"),
+			container.NewBorder(nil, nil, nil, browseInboxBtn, inboxEntry)),
+		vSpace(sheetGap/2),
+		ui.section(ui.tr("Thư mục chia sẻ ngoài $HOME (NFS / SMB)", "Trusted Shared Folders (NFS / SMB)"),
+			container.NewVBox(addSharedBtn, container.NewVScroll(sharedListBox))),
 	)
 
 	pwForm := widget.NewForm(
@@ -394,17 +471,111 @@ func (ui *AppUI) showSettingsDialog() {
 		fidoPinEntry,
 		container.NewHBox(enableHwBtn, disableHwBtn),
 	)
-	security := container.NewVBox(
+	recPwEntry := widget.NewPasswordEntry()
+	recPwEntry.SetPlaceHolder(ui.tr("Mật khẩu chính hiện tại để xác nhận...", "Current Master Password to authorize..."))
+	recStatusText := func(hasRec bool) string {
+		if hasRec {
+			return ui.tr("Đang bật Mã khôi phục dùng 1 lần (KNX-...)", "One-time Recovery Key (KNX-...) is active.")
+		}
+		return ui.tr("Chưa tạo Mã khôi phục — nếu quên mật khẩu chính sẽ KHÔNG thể mở vault.", "No Recovery Key set — forgotten Master Password cannot be recovered.")
+	}
+	recStatusLbl := widget.NewLabel(recStatusText(hasRecovery))
+	recStatusLbl.Wrapping = fyne.TextWrapWord
+
+	var genRecBtn, disableRecBtn *widget.Button
+	refreshRecButtons := func(hasRec bool) {
+		recStatusLbl.SetText(recStatusText(hasRec))
+		if hwEnabled || !hasRec {
+			disableRecBtn.Disable()
+		} else {
+			disableRecBtn.Enable()
+		}
+	}
+	genRecBtn = widget.NewButtonWithIcon(ui.tr("Tạo / Xoay Mã khôi phục (KNX-...)", "Generate / Rotate Recovery Key"), theme.DocumentCreateIcon(), func() {
+		pw := recPwEntry.Text
+		if pw == "" {
+			ui.showErr(errors.New(ui.tr("Nhập mật khẩu chính hiện tại để xác nhận", "Enter your current Master Password to authorize")))
+			return
+		}
+		if hwEnabled {
+			pin := fidoPinEntry.Text
+			genRecBtn.Disable()
+			recStatusLbl.SetText(ui.tr("Đang chạm Security Key để xoay Mã khôi phục...", "Touch Security Key to rotate Recovery Key..."))
+			go func() {
+				code, gErr := ui.store.GenerateRecoveryKeyWithHardware(pw, pin, "")
+				fyne.Do(func() {
+					genRecBtn.Enable()
+					if gErr != nil {
+						refreshRecButtons(hasRecovery)
+						ui.showErr(errors.New(i18n.LocalizeError(gErr, ui.lang())))
+						return
+					}
+					hasRecovery = true
+					recPwEntry.SetText("")
+					refreshRecButtons(true)
+					ui.showRecoveryKeySheet(code, nil)
+				})
+			}()
+			return
+		}
+		code, gErr := ui.store.GenerateRecoveryKey(pw)
+		if gErr != nil {
+			ui.showErr(errors.New(i18n.LocalizeError(gErr, ui.lang())))
+			return
+		}
+		hasRecovery = true
+		recPwEntry.SetText("")
+		refreshRecButtons(true)
+		ui.showRecoveryKeySheet(code, nil)
+	})
+	disableRecBtn = widget.NewButtonWithIcon(ui.tr("Hủy Mã khôi phục", "Disable Recovery Key"), theme.DeleteIcon(), func() {
+		pw := recPwEntry.Text
+		if pw == "" {
+			ui.showErr(errors.New(ui.tr("Nhập mật khẩu chính hiện tại để xác nhận", "Enter your current Master Password to authorize")))
+			return
+		}
+		dialog.ShowConfirm(
+			ui.tr("Hủy Mã khôi phục?", "Disable Recovery Key?"),
+			ui.tr("Sau khi hủy, nếu quên mật khẩu chính bạn sẽ KHÔNG thể khôi phục vault. Tiếp tục?", "Once disabled, forgetting your Master Password will permanently lock your vault. Continue?"),
+			func(ok bool) {
+				if !ok {
+					return
+				}
+				if dErr := ui.store.DisableRecoveryKey(pw); dErr != nil {
+					ui.showErr(errors.New(i18n.LocalizeError(dErr, ui.lang())))
+					return
+				}
+				hasRecovery = false
+				recPwEntry.SetText("")
+				refreshRecButtons(false)
+				ui.notify(ui.tr("Đã hủy Mã khôi phục (bảo mật tối đa).", "Recovery Key disabled."))
+			},
+			ui.win,
+		)
+	})
+	disableRecBtn.Importance = widget.LowImportance
+	refreshRecButtons(hasRecovery)
+
+	security := container.NewVScroll(container.NewVBox(
 		widget.NewForm(widget.NewFormItem(ui.tr("Tự khóa khi không dùng", "Auto-lock when idle"), lockSelect)),
 		vSpace(sheetGap/2),
 		widget.NewSeparator(),
 		vSpace(sheetGap/2),
 		ui.section(ui.tr("Mật khẩu chính", "Master Password"), pwForm),
-	)
+		vSpace(sheetGap/2),
+		widget.NewSeparator(),
+		vSpace(sheetGap/2),
+		ui.section(ui.tr("Mã khôi phục phòng quên mật khẩu", "Vault Recovery Key"), container.NewVBox(
+			recStatusLbl,
+			recPwEntry,
+			container.NewHBox(genRecBtn, disableRecBtn),
+		)),
+	))
 
 	tabs := container.NewAppTabs(
 		container.NewTabItem(ui.tr("Chung", "General"), tabPad(general)),
 		container.NewTabItem(ui.tr("Mã hóa", "Encryption"), tabPad(crypto)),
+		container.NewTabItem(ui.tr("Chia sẻ & NFS", "Sharing & NFS"), tabPad(sharingTab)),
 		container.NewTabItem(ui.tr("Bảo mật", "Security"), tabPad(security)),
 		container.NewTabItem("FIDO2 2FA", tabPad(hwBox)),
 	)
@@ -426,6 +597,9 @@ func (ui *AppUI) showSettingsDialog() {
 			d.Settings.AutoLockMinutes = lockMin
 			d.Settings.DefaultArmorOutput = armorCheck.Checked
 			d.Settings.DefaultCompress = compCheck.Checked
+			d.Settings.RequireTrustedSigner = strictSignerCheck.Checked
+			d.Settings.LocalInboxDir = strings.TrimSpace(inboxEntry.Text)
+			d.Settings.TrustedSharedDirs = append([]string(nil), sharedDirs...)
 			d.Settings.DisableUpdateCheck = !autoUpdateCheck.Checked
 			return nil
 		}); err != nil {
@@ -437,7 +611,7 @@ func (ui *AppUI) showSettingsDialog() {
 		ui.fyneApp.Settings().SetTheme(ui.appTheme)
 		ui.showMainWorkspace()
 	})
-	d.Resize(fyne.NewSize(600, 560))
+	d.Resize(fyne.NewSize(620, 660))
 	d.Show()
 }
 
@@ -457,10 +631,13 @@ func (ui *AppUI) historyAction(code string) string {
 		"key-import":      {"Nhập khóa", "Import key"},
 		"key-revoke-cert": {"Chứng chỉ thu hồi", "Revocation cert"},
 		"password-change": {"Đổi mật khẩu chính", "Change Master Password"},
-		"recover":         {"Khôi phục vault", "Recover vault"},
-		"shred":           {"Hủy file", "Shred"},
+		"recover":          {"Khôi phục vault", "Recover vault"},
+		"recovery-enable":  {"Tạo/xoay mã khôi phục", "Recovery key created"},
+		"recovery-disable": {"Hủy mã khôi phục", "Recovery key disabled"},
+		"shred":            {"Hủy file", "Shred"},
 		"sign":            {"Ký", "Sign"},
 		"sign-detached":   {"Ký tách rời", "Detached sign"},
+		"stealth-share":   {"Chia sẻ Stealth", "Stealth share"},
 		"verify":          {"Xác minh", "Verify"},
 	}
 	if l, ok := labels[code]; ok {

@@ -74,3 +74,36 @@ func TestWriteFileAtomic(t *testing.T) {
 		t.Fatalf("temp files left behind: %d entries", len(entries))
 	}
 }
+
+func TestIsDirWritableAndDefaultInbox(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	inbox, err := DefaultInboxDir()
+	if err != nil || filepath.Dir(filepath.Dir(inbox)) != home {
+		t.Fatalf("unexpected DefaultInboxDir: %q err=%v", inbox, err)
+	}
+
+	rwDir := filepath.Join(home, "rw")
+	if err := os.MkdirAll(rwDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDirWritable(rwDir) {
+		t.Fatalf("expected %s to be writable", rwDir)
+	}
+	if IsDirWritable(filepath.Join(home, "missing")) {
+		t.Fatalf("expected non-existent dir not to be writable")
+	}
+
+	if os.Geteuid() != 0 {
+		roDir := filepath.Join(home, "ro")
+		if err := os.MkdirAll(roDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+		if IsDirWritable(roDir) {
+			t.Fatalf("expected 0555 dir %s not to be writable", roDir)
+		}
+	}
+}

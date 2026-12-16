@@ -33,6 +33,16 @@ type CloudFileEntry struct {
 	IsFolder     bool   `json:"isFolder"`
 	WebViewLink  string `json:"webViewLink,omitempty"`
 	Provider     string `json:"provider"`
+	Shared       bool   `json:"shared,omitempty"`
+	CanEdit      *bool  `json:"canEdit,omitempty"`
+}
+
+type DrivePermission struct {
+	ID           string `json:"id"`
+	Type         string `json:"type"`
+	Role         string `json:"role"`
+	EmailAddress string `json:"emailAddress,omitempty"`
+	DisplayName  string `json:"displayName,omitempty"`
 }
 
 type OAuthTokenResult struct {
@@ -72,6 +82,7 @@ func OpenBrowserURL(target string) {
 var (
 	googleTokenURL        = "https://oauth2.googleapis.com/token"
 	dropboxTokenURL       = "https://api.dropboxapi.com/oauth2/token"
+	onedriveTokenURL      = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
 	cloudHTTPTransport    http.RoundTripper
 	maxCloudDownloadBytes int64 = MaxFetchBytes
 	cloudRetryBaseDelay         = 150 * time.Millisecond
@@ -182,8 +193,11 @@ func buildOAuthAuthURLWithScope(provider, clientID, redirectURI, state, challeng
 	switch provider {
 	case "google", "google-drive":
 		scope := "https://www.googleapis.com/auth/drive"
-		if scopeMode == "drive.file" {
+		switch scopeMode {
+		case "drive.file":
 			scope = "https://www.googleapis.com/auth/drive.file"
+		case "drive.readonly":
+			scope = "https://www.googleapis.com/auth/drive.readonly"
 		}
 		u, _ := url.Parse("https://accounts.google.com/o/oauth2/v2/auth")
 		q := u.Query()
@@ -210,6 +224,25 @@ func buildOAuthAuthURLWithScope(provider, clientID, redirectURI, state, challeng
 		q.Set("token_access_type", "offline")
 		u.RawQuery = q.Encode()
 		return "dropbox", u.String(), nil
+	case "onedrive", "one-drive":
+		scope := "Files.ReadWrite offline_access"
+		switch scopeMode {
+		case "Files.Read.All":
+			scope = "Files.Read.All offline_access"
+		case "Files.ReadWrite.All":
+			scope = "Files.ReadWrite.All offline_access"
+		}
+		u, _ := url.Parse("https://login.microsoftonline.com/common/oauth2/v2.0/authorize")
+		q := u.Query()
+		q.Set("client_id", strings.TrimSpace(clientID))
+		q.Set("redirect_uri", redirectURI)
+		q.Set("response_type", "code")
+		q.Set("scope", scope)
+		q.Set("state", state)
+		q.Set("code_challenge", challenge)
+		q.Set("code_challenge_method", "S256")
+		u.RawQuery = q.Encode()
+		return "onedrive", u.String(), nil
 	default:
 		return "", "", errors.New("unsupported OAuth provider")
 	}
@@ -377,10 +410,16 @@ func postOAuthTokenForm(ctx context.Context, provider string, form url.Values) (
 	tokenURL := googleTokenURL
 	if provider == "google-drive" {
 		provider = "google"
+	} else if provider == "one-drive" {
+		provider = "onedrive"
 	}
-	if provider == "dropbox" {
+	switch provider {
+	case "dropbox":
 		tokenURL = dropboxTokenURL
-	} else if provider != "google" {
+	case "onedrive":
+		tokenURL = onedriveTokenURL
+	case "google":
+	default:
 		return OAuthTokenResult{}, errors.New("unsupported OAuth provider")
 	}
 
@@ -436,6 +475,11 @@ func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) (
 	if strings.TrimSpace(search) != "" {
 		esc := escapeDriveQueryLiteral(strings.TrimSpace(search))
 		qParts = append(qParts, fmt.Sprintf("name contains '%s'", esc))
+		if folderID == "sharedWithMe" {
+			qParts = append(qParts, "sharedWithMe = true")
+		}
+	} else if folderID == "sharedWithMe" {
+		qParts = append(qParts, "sharedWithMe = true")
 	} else {
 		qParts = append(qParts, fmt.Sprintf("'%s' in parents", escapeDriveQueryLiteral(folderID)))
 	}
@@ -444,7 +488,9 @@ func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) (
 	q := u.Query()
 	q.Set("q", strings.Join(qParts, " and "))
 	q.Set("pageSize", "100")
-	q.Set("fields", "files(id, name, mimeType, size, modifiedTime, webViewLink)")
+	q.Set("supportsAllDrives", "true")
+	q.Set("includeItemsFromAllDrives", "true")
+	q.Set("fields", "files(id, name, mimeType, size, modifiedTime, webViewLink, shared, capabilities(canEdit))")
 	q.Set("orderBy", "folder,modifiedTime desc")
 	u.RawQuery = q.Encode()
 
@@ -464,6 +510,10 @@ func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) (
 			Size         string `json:"size"`
 			ModifiedTime string `json:"modifiedTime"`
 			WebViewLink  string `json:"webViewLink"`
+			Shared       bool   `json:"shared"`
+			Capabilities *struct {
+				CanEdit bool `json:"canEdit"`
+			} `json:"capabilities"`
 		} `json:"files"`
 		Error *struct {
 			Message string `json:"message"`
@@ -483,6 +533,11 @@ func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) (
 		if f.Size != "" {
 			_, _ = fmt.Sscan(f.Size, &sz)
 		}
+		var canEditPtr *bool
+		if f.Capabilities != nil {
+			v := f.Capabilities.CanEdit
+			canEditPtr = &v
+		}
 		out = append(out, CloudFileEntry{
 			ID:           f.ID,
 			Name:         f.Name,
@@ -492,9 +547,73 @@ func ListGoogleDriveFiles(ctx context.Context, token, folderID, search string) (
 			IsFolder:     f.MimeType == "application/vnd.google-apps.folder",
 			WebViewLink:  f.WebViewLink,
 			Provider:     "google",
+			Shared:       f.Shared,
+			CanEdit:      canEditPtr,
 		})
 	}
 	return out, nil
+}
+
+// GetGoogleDriveFileMeta fetches metadata (name, size, folder flag, edit capability) for a Drive file ID.
+func GetGoogleDriveFileMeta(ctx context.Context, token, fileID string) (CloudFileEntry, error) {
+	if token == "" {
+		return CloudFileEntry{}, errors.New("not connected to Google Drive")
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,webViewLink,shared,capabilities(canEdit)", url.PathEscape(fileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return CloudFileEntry{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := newCloudHTTPClient(20 * time.Second).Do(req)
+	if err != nil {
+		return CloudFileEntry{}, err
+	}
+	defer resp.Body.Close()
+
+	var f struct {
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		MimeType     string `json:"mimeType"`
+		Size         string `json:"size"`
+		ModifiedTime string `json:"modifiedTime"`
+		WebViewLink  string `json:"webViewLink"`
+		Shared       bool   `json:"shared"`
+		Capabilities *struct {
+			CanEdit bool `json:"canEdit"`
+		} `json:"capabilities"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = decodeBoundedJSON(resp.Body, &f)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if f.Error != nil && f.Error.Message != "" {
+			return CloudFileEntry{}, errors.New(f.Error.Message)
+		}
+		return CloudFileEntry{}, fmt.Errorf("failed to inspect Google Drive file (%d)", resp.StatusCode)
+	}
+	var sz int64
+	if f.Size != "" {
+		_, _ = fmt.Sscan(f.Size, &sz)
+	}
+	var canEditPtr *bool
+	if f.Capabilities != nil {
+		v := f.Capabilities.CanEdit
+		canEditPtr = &v
+	}
+	return CloudFileEntry{
+		ID:           f.ID,
+		Name:         f.Name,
+		MimeType:     f.MimeType,
+		Size:         sz,
+		ModifiedTime: f.ModifiedTime,
+		IsFolder:     f.MimeType == "application/vnd.google-apps.folder",
+		WebViewLink:  f.WebViewLink,
+		Provider:     "google",
+		Shared:       f.Shared,
+		CanEdit:      canEditPtr,
+	}, nil
 }
 
 func DownloadGoogleDriveFile(ctx context.Context, token, fileID string) ([]byte, error) {
@@ -508,13 +627,21 @@ func DownloadGoogleDriveFile(ctx context.Context, token, fileID string) ([]byte,
 
 // DownloadGoogleDriveStream returns a bounded streaming reader for a Google Drive file.
 func DownloadGoogleDriveStream(ctx context.Context, token, fileID string) (io.ReadCloser, error) {
-	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?alt=media", url.PathEscape(fileID))
+	return DownloadGoogleDriveStreamWithLimit(ctx, token, fileID, maxCloudDownloadBytes)
+}
+
+// DownloadGoogleDriveStreamWithLimit streams a Google Drive file up to maxBytes (defaults to maxCloudDownloadBytes).
+func DownloadGoogleDriveStreamWithLimit(ctx context.Context, token, fileID string, maxBytes int64) (io.ReadCloser, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxCloudDownloadBytes
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?alt=media&supportsAllDrives=true", url.PathEscape(fileID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := newCloudHTTPClient(60 * time.Second).Do(req)
+	resp, err := newCloudHTTPClient(120 * time.Second).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +649,49 @@ func DownloadGoogleDriveStream(ctx context.Context, token, fileID string) (io.Re
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("failed to download from Google Drive (%d)", resp.StatusCode)
 	}
-	return &boundedReadCloser{rc: resp.Body, maxBytes: maxCloudDownloadBytes}, nil
+	return &boundedReadCloser{rc: resp.Body, maxBytes: maxBytes}, nil
+}
+
+// CreateGoogleDriveFolder creates a folder in Google Drive (optionally inside parentFolderID).
+func CreateGoogleDriveFolder(ctx context.Context, token, name, parentFolderID string) (string, error) {
+	if token == "" {
+		return "", errors.New("not connected to Google Drive")
+	}
+	meta := map[string]any{
+		"name":     name,
+		"mimeType": "application/vnd.google-apps.folder",
+	}
+	if parentFolderID != "" && parentFolderID != "root" && parentFolderID != "sharedWithMe" {
+		meta["parents"] = []string{parentFolderID}
+	}
+	body, _ := json.Marshal(meta)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name",
+		bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := newCloudHTTPClient(20 * time.Second).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		ID    string `json:"id"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = decodeBoundedJSON(resp.Body, &out)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if out.Error != nil && out.Error.Message != "" {
+			return "", errors.New(out.Error.Message)
+		}
+		return "", fmt.Errorf("failed to create Google Drive folder (%d)", resp.StatusCode)
+	}
+	return out.ID, nil
 }
 
 func UploadGoogleDriveFile(ctx context.Context, token, filename string, data []byte, parentFolderID, existingFileID string) (string, error) {
@@ -533,7 +702,7 @@ func UploadGoogleDriveFile(ctx context.Context, token, filename string, data []b
 // without buffering the entire payload in memory.
 func UploadGoogleDriveStream(ctx context.Context, token, filename string, r io.Reader, parentFolderID, existingFileID string) (string, error) {
 	meta := map[string]any{"name": filename, "mimeType": "application/pgp-encrypted"}
-	if existingFileID == "" && parentFolderID != "" {
+	if existingFileID == "" && parentFolderID != "" && parentFolderID != "root" && parentFolderID != "sharedWithMe" {
 		meta["parents"] = []string{parentFolderID}
 	}
 	metaBytes, _ := json.Marshal(meta)
@@ -574,10 +743,10 @@ func UploadGoogleDriveStream(ctx context.Context, token, filename string, r io.R
 	}()
 
 	method := http.MethodPost
-	endpoint := "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink"
+	endpoint := "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink"
 	if existingFileID != "" {
 		method = http.MethodPatch
-		endpoint = fmt.Sprintf("https://www.googleapis.com/upload/drive/v3/files/%s?uploadType=multipart&fields=id,name,webViewLink", url.PathEscape(existingFileID))
+		endpoint = fmt.Sprintf("https://www.googleapis.com/upload/drive/v3/files/%s?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink", url.PathEscape(existingFileID))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, pr)
@@ -609,10 +778,10 @@ func UploadGoogleDriveStream(ctx context.Context, token, filename string, r io.R
 	return out.ID, nil
 }
 
-func ShareGoogleDriveFile(ctx context.Context, token, fileID string) (string, error) {
-	permBody, _ := json.Marshal(map[string]string{"role": "reader", "type": "anyone"})
+func shareGoogleDrivePermission(ctx context.Context, token, fileID string, perm map[string]string) (string, error) {
+	permBody, _ := json.Marshal(perm)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost,
-		fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions", url.PathEscape(fileID)),
+		fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions?supportsAllDrives=true", url.PathEscape(fileID)),
 		bytes.NewReader(permBody))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
@@ -634,6 +803,93 @@ func ShareGoogleDriveFile(ctx context.Context, token, fileID string) (string, er
 		return "", fmt.Errorf("failed to share Google Drive file (%d)", resp.StatusCode)
 	}
 	return fmt.Sprintf("https://drive.google.com/file/d/%s/view?usp=sharing", fileID), nil
+}
+
+func ShareGoogleDriveFile(ctx context.Context, token, fileID string) (string, error) {
+	return shareGoogleDrivePermission(ctx, token, fileID, map[string]string{"role": "reader", "type": "anyone"})
+}
+
+// ShareGoogleDriveFileWithUser shares a Drive file or folder directly with a colleague's email.
+func ShareGoogleDriveFileWithUser(ctx context.Context, token, fileID, emailAddress, role string) (string, error) {
+	emailAddress = strings.TrimSpace(emailAddress)
+	if emailAddress == "" || !strings.Contains(emailAddress, "@") {
+		return "", errors.New("valid recipient email address is required")
+	}
+	if role != "writer" {
+		role = "reader"
+	}
+	return shareGoogleDrivePermission(ctx, token, fileID, map[string]string{
+		"role":         role,
+		"type":         "user",
+		"emailAddress": emailAddress,
+	})
+}
+
+// ListGoogleDrivePermissions lists active access grants on a Google Drive file or folder.
+func ListGoogleDrivePermissions(ctx context.Context, token, fileID string) ([]DrivePermission, error) {
+	if token == "" {
+		return nil, errors.New("not connected to Google Drive")
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions?supportsAllDrives=true&fields=permissions(id,type,role,emailAddress,displayName)", url.PathEscape(fileID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := newCloudHTTPClient(20 * time.Second).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Permissions []DrivePermission `json:"permissions"`
+		Error       *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = decodeBoundedJSON(resp.Body, &out)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if out.Error != nil && out.Error.Message != "" {
+			return nil, errors.New(out.Error.Message)
+		}
+		return nil, fmt.Errorf("failed to list Google Drive permissions (%d)", resp.StatusCode)
+	}
+	return out.Permissions, nil
+}
+
+// RevokeGoogleDrivePermission deletes a permission ID from a Google Drive file or folder.
+func RevokeGoogleDrivePermission(ctx context.Context, token, fileID, permissionID string) error {
+	if token == "" {
+		return errors.New("not connected to Google Drive")
+	}
+	if strings.TrimSpace(permissionID) == "" {
+		return errors.New("permission ID is required")
+	}
+	endpoint := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s/permissions/%s?supportsAllDrives=true",
+		url.PathEscape(fileID), url.PathEscape(permissionID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := newCloudHTTPClient(20 * time.Second).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errBody struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = decodeBoundedJSON(resp.Body, &errBody)
+		if errBody.Error != nil && errBody.Error.Message != "" {
+			return errors.New(errBody.Error.Message)
+		}
+		return fmt.Errorf("failed to revoke Google Drive permission (%d)", resp.StatusCode)
+	}
+	return nil
 }
 
 // ---------- Dropbox v2 Client ----------

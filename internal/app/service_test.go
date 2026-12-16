@@ -293,3 +293,212 @@ func (m *mockStreamingCloud) UploadStream(_ context.Context, _ cloud.BackendAuth
 func (m *mockStreamingCloud) DownloadStream(context.Context, cloud.BackendAuth, cloud.CloudFileEntry) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(m.streamed.Bytes())), nil
 }
+
+func TestDecryptFileReadOnlyRedirectAndSignerPolicy(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 0555 remains writable for uid 0")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	store, err := vault.NewStore(filepath.Join(home, "vault"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Setup("Strong!Master#Passphrase2026"); err != nil {
+		t.Fatal(err)
+	}
+	sender, err := pgp.GenerateKeyPair("Alice Sender", "alice@example.com", "", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient, err := pgp.GenerateKeyPair("Bob Recipient", "bob@example.com", "", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertKeys([]pgp.StoredKey{sender, recipient}); err != nil {
+		t.Fatal(err)
+	}
+
+	roShare := filepath.Join(t.TempDir(), "nfs-ro-share")
+	inbox := filepath.Join(home, "inbox")
+	if err := os.MkdirAll(roShare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	unsignedEnc, err := pgp.EncryptBytes([]byte("unsigned payload"), "unsigned.txt", []pgp.StoredKey{recipient}, "", nil, "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsignedPath := filepath.Join(roShare, "unsigned.txt.pgp")
+	if err := os.WriteFile(unsignedPath, unsignedEnc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	signedEnc, err := pgp.EncryptBytes([]byte("signed payload"), "signed.txt", []pgp.StoredKey{recipient}, "", &sender, "", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedPath := filepath.Join(roShare, "signed.txt.pgp")
+	if err := os.WriteFile(signedPath, signedEnc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(roShare, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roShare, 0o755) })
+
+	svc := NewService(store, nil)
+
+	// 1. Read-only directory must redirect output into FallbackOutDir.
+	decRes, err := svc.DecryptFile(DecryptFileRequest{
+		InPath:             unsignedPath,
+		FallbackOutDir:     inbox,
+		UseSenderFilename:  true,
+		PassphrasesByKeyID: map[string]string{recipient.ID: ""},
+	})
+	if err != nil {
+		t.Fatalf("DecryptFile RO fallback failed: %v", err)
+	}
+	if !decRes.SourceReadOnly || !decRes.RedirectedToInbox {
+		t.Fatalf("expected SourceReadOnly & RedirectedToInbox, got %+v", decRes)
+	}
+	if filepath.Dir(decRes.OutputPath) != inbox {
+		t.Fatalf("expected output inside inbox %s, got %s", inbox, decRes.OutputPath)
+	}
+
+	// 2. Strict signer policy must reject unsigned files cleanly with no leftover inbox file.
+	strictInbox := filepath.Join(home, "strict-inbox")
+	if _, err := svc.DecryptFile(DecryptFileRequest{
+		InPath:               unsignedPath,
+		FallbackOutDir:       strictInbox,
+		PassphrasesByKeyID:   map[string]string{recipient.ID: ""},
+		RequireTrustedSigner: true,
+	}); err == nil {
+		t.Fatalf("expected RequireTrustedSigner to reject unsigned file")
+	}
+	if ents, _ := os.ReadDir(strictInbox); len(ents) != 0 {
+		t.Fatalf("expected no plaintext written when strict signer rejected, found %d files", len(ents))
+	}
+
+	// 3. Strict signer policy accepts validly signed file from known keyring key.
+	strictOK, err := svc.DecryptFile(DecryptFileRequest{
+		InPath:               signedPath,
+		FallbackOutDir:       strictInbox,
+		UseSenderFilename:    true,
+		PassphrasesByKeyID:   map[string]string{recipient.ID: ""},
+		RequireTrustedSigner: true,
+	})
+	if err != nil {
+		t.Fatalf("expected signed file to pass RequireTrustedSigner, got %v", err)
+	}
+	if got, _ := os.ReadFile(strictOK.OutputPath); string(got) != "signed payload" {
+		t.Fatalf("unexpected signed output: %q", string(got))
+	}
+
+	// 4. EncryptBackMonitored must refuse ReadOnly monitored items.
+	if _, err := svc.EncryptBackMonitored(context.Background(), EncryptBackRequest{
+		Target: vault.MonitoredItem{
+			ID:         "ro-1",
+			SourceName: signedPath,
+			SourceType: "local-file",
+			ReadOnly:   true,
+		},
+		PlainBytes: []byte("edited"),
+		Recipients: []pgp.StoredKey{recipient},
+	}); err == nil {
+		t.Fatalf("expected EncryptBackMonitored to refuse ReadOnly item")
+	}
+
+	// 5. ExportPublicKeyToDir creates unique .pub.asc in writable dir and refuses RO dir.
+	if _, err := ExportPublicKeyToDir(sender, roShare); err == nil {
+		t.Fatalf("expected ExportPublicKeyToDir to refuse RO dir")
+	}
+	pubOut, err := ExportPublicKeyToDir(sender, inbox)
+	if err != nil || !strings.HasSuffix(pubOut, ".pub.asc") {
+		t.Fatalf("ExportPublicKeyToDir failed: path=%q err=%v", pubOut, err)
+	}
+}
+
+func TestEncryptBackConflictDetection(t *testing.T) {
+	home := t.TempDir()
+	store, err := vault.NewStore(filepath.Join(home, "vault"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Setup("Strong!Master#Passphrase2026"); err != nil {
+		t.Fatal(err)
+	}
+	kp, err := pgp.GenerateKeyPair("Conflict Test", "conflict@example.com", "", "ecc", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertKeys([]pgp.StoredKey{kp}); err != nil {
+		t.Fatal(err)
+	}
+
+	targetFile := filepath.Join(home, "collab.txt.pgp")
+	v1, err := pgp.EncryptBytes([]byte("v1"), "collab.txt", []pgp.StoredKey{kp}, "", nil, "", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetFile, v1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v1SHA := pgp.ComputeSHA256(v1)
+
+	item := vault.MonitoredItem{
+		ID:              "mon-conflict",
+		SourceName:      targetFile,
+		DecryptedName:   "collab.txt",
+		SourceType:      "local-file",
+		EncryptedSHA256: v1SHA,
+	}
+	if uErr := store.Update(func(d *vault.VaultData) error {
+		d.Monitored = append(d.Monitored, item)
+		return nil
+	}); uErr != nil {
+		t.Fatal(uErr)
+	}
+
+	// Simulate another collaborator overwriting collab.txt.pgp before our Encrypt Back.
+	v2Other, err := pgp.EncryptBytes([]byte("v2 from alice"), "collab.txt", []pgp.StoredKey{kp}, "", nil, "", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetFile, v2Other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(store, nil)
+	if _, err := svc.EncryptBackMonitored(context.Background(), EncryptBackRequest{
+		Target:     item,
+		PlainBytes: []byte("v2 from bob"),
+		Recipients: []pgp.StoredKey{kp},
+	}); !errors.Is(err, ErrEncryptBackConflict) {
+		t.Fatalf("expected ErrEncryptBackConflict, got %v", err)
+	}
+
+	// Ensure original collaborator file was NOT overwritten on conflict.
+	still, _ := os.ReadFile(targetFile)
+	if string(still) != string(v2Other) {
+		t.Fatalf("expected file on disk to remain untouched on conflict")
+	}
+
+	// Force overwrite succeeds and refreshes EncryptedSHA256 in Vault.
+	if _, err := svc.EncryptBackMonitored(context.Background(), EncryptBackRequest{
+		Target:                 item,
+		PlainBytes:             []byte("v2 from bob forced"),
+		Recipients:             []pgp.StoredKey{kp},
+		ForceOverwriteConflict: true,
+	}); err != nil {
+		t.Fatalf("ForceOverwriteConflict failed: %v", err)
+	}
+	snap, _ := store.Snapshot()
+	diskNow, _ := os.ReadFile(targetFile)
+	if snap.Monitored[0].EncryptedSHA256 != pgp.ComputeSHA256(diskNow) {
+		t.Fatalf("expected EncryptedSHA256 updated in vault after commit")
+	}
+}

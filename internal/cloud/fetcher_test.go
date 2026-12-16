@@ -33,6 +33,15 @@ func TestNormalizeShareLink(t *testing.T) {
 	if gh.DownloadURL != "https://raw.githubusercontent.com/org/repo/main/pub.asc" {
 		t.Fatalf("unexpected github norm: %+v", gh)
 	}
+
+	od1, err := NormalizeShareLink("https://1drv.ms/u/s!AbCdEf123")
+	if err != nil || od1.Provider != "onedrive" {
+		t.Fatalf("unexpected 1drv.ms norm: err=%v %+v", err, od1)
+	}
+	od2, err := NormalizeShareLink("https://contoso.sharepoint.com/:u:/s/finance/secret")
+	if err != nil || od2.Provider != "onedrive" {
+		t.Fatalf("unexpected sharepoint norm: err=%v %+v", err, od2)
+	}
 }
 
 func TestSSRFPrivateIPGuard(t *testing.T) {
@@ -90,5 +99,74 @@ func TestShredLocalFileRejectsSymlinks(t *testing.T) {
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "keep me" {
 		t.Fatalf("symlink target was modified or removed: err=%v data=%q", err, string(data))
+	}
+}
+
+func TestBrowseLocalWithRootsSharedMountAndPartnerKeys(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	nfsShare := filepath.Join(t.TempDir(), "nfs-finance-ro")
+	teamKeys := filepath.Join(nfsShare, "_TEAM_KEYS")
+	if err := os.MkdirAll(teamKeys, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pubBlock := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nVersion: Test\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	if err := os.WriteFile(filepath.Join(nfsShare, "alice.pub.asc"), []byte(pubBlock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(teamKeys, "bob.asc"), []byte(pubBlock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Detached signature .sig.asc should NOT be flagged as partner key
+	if err := os.WriteFile(filepath.Join(teamKeys, "doc.sig.asc"), []byte("-----BEGIN PGP SIGNATURE-----\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideDir := t.TempDir()
+	escapeLink := filepath.Join(nfsShare, "escape")
+	if err := os.Symlink(outsideDir, escapeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without allowlist, browsing nfsShare must fail.
+	if _, err := BrowseLocalWithRoots(nfsShare, nil); err == nil {
+		t.Fatalf("expected BrowseLocalWithRoots without allowlist to reject external mount")
+	}
+
+	// With allowlist, browsing nfsShare succeeds, clamps parent at root, and detects partner keys.
+	res, err := BrowseLocalWithRoots(nfsShare, []string{nfsShare})
+	if err != nil {
+		t.Fatalf("BrowseLocalWithRoots failed: %v", err)
+	}
+	if !res.IsSharedMount || res.MountRoot != nfsShare || res.ParentPath != "" {
+		t.Fatalf("unexpected shared mount metadata: %+v", res)
+	}
+	if len(res.PartnerKeys) != 2 {
+		t.Fatalf("expected 2 partner keys, got %d: %+v", len(res.PartnerKeys), res.PartnerKeys)
+	}
+	for _, it := range res.Items {
+		if it.Name == "escape" {
+			t.Fatalf("expected symlink %q to be excluded from BrowseLocalWithRoots items", it.Name)
+		}
+	}
+	if _, err := BrowseLocalWithRoots(escapeLink, []string{nfsShare}); err == nil {
+		t.Fatalf("expected symlink escaping shared mount root to be blocked")
+	}
+
+	fp1, err := ComputeDirFingerprint(nfsShare, []string{nfsShare})
+	if err != nil || fp1 == "" {
+		t.Fatalf("ComputeDirFingerprint failed: fp=%q err=%v", fp1, err)
+	}
+	if err := os.WriteFile(filepath.Join(nfsShare, "new-doc.txt.pgp"), []byte("new-cipher"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fp2, err := ComputeDirFingerprint(nfsShare, []string{nfsShare})
+	if err != nil || fp2 == fp1 {
+		t.Fatalf("expected fingerprint to change after adding file: fp1=%q fp2=%q err=%v", fp1, fp2, err)
+	}
+	if _, err := ComputeDirFingerprint(nfsShare, nil); err == nil {
+		t.Fatalf("expected ComputeDirFingerprint without allowlist to reject external mount")
 	}
 }

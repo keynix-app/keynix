@@ -17,7 +17,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Go" src="https://img.shields.io/badge/go-1.26-00ADD8">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.3.3-informational">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.4.0-informational">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey">
 </p>
 
@@ -38,19 +38,29 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 </p>
 
 <details>
-<summary>More screenshots (Unlock, FIDO2 2FA, Notepad, Settings)</summary>
+<summary>More screenshots (Unlock, FIDO2 2FA, Shared NFS &amp; Stealth, Notepad, Settings)</summary>
 <br>
 <table>
+  <tr>
+    <td><img src="docs/assets/screens/shared-nfs-en-light.png" alt="Shared NFS Read-Only &amp; Stealth Share"><br><sub><b>Shared NFS (RO) &amp; Stealth Share</b></sub></td>
+    <td><img src="docs/assets/screens/settings-recovery-vi-light.png" alt="Settings &amp; Recovery Key"><br><sub><b>Security &amp; Vault Recovery Key</b></sub></td>
+  </tr>
   <tr>
     <td><img src="docs/assets/screens/gate-unlock-vi-light.png" alt="Unlock screen"><br><sub><b>Unlock / New Vault</b></sub></td>
     <td><img src="docs/assets/screens/gate-fido2-vi-light.png" alt="FIDO2 2FA unlock"><br><sub><b>FIDO2 Hardware 2FA</b></sub></td>
   </tr>
   <tr>
     <td><img src="docs/assets/screens/notepad-en-light.png" alt="Encrypted Notepad"><br><sub><b>Encrypted Notepad</b></sub></td>
-    <td><img src="docs/assets/screens/settings-en-light.png" alt="Settings &amp; Security"><br><sub><b>Settings &amp; Security</b></sub></td>
+    <td><img src="docs/assets/screens/settings-en-light.png" alt="Settings &amp; Security"><br><sub><b>Settings</b></sub></td>
   </tr>
 </table>
 </details>
+
+## Zero-Server Two-Sided Sharing Architecture
+
+<p align="center">
+  <img src="docs/assets/zero-server-star.svg" width="880" alt="Keynix Zero-Server Star Network across Google Drive, OneDrive and Read-Only NFS">
+</p>
 
 ## Features
 
@@ -58,9 +68,10 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 |---|---|
 | **OpenPGP** | Generate Ed25519/Curve25519 (default), RSA-2048 or RSA-4096 keys; import/export armored keys; streaming encrypt, decrypt, and detached sign/verify; cleartext signatures; passphrase encryption; rejects revoked, expired, or `never`-trust keys by default. Built on [`ProtonMail/go-crypto`](https://github.com/ProtonMail/go-crypto). |
 | **Encrypted vault** | Keyring, audit history, settings and cloud tokens in one file, encrypted with AES-256-GCM (header-bound AAD) + Argon2id (t=3, m=64 MiB, p=4). Writes are atomic (`0600`). Locks after 10 idle minutes by default. |
-| **Hardware 2FA** | Optional FIDO2 `hmac-secret` second factor mixed via HKDF-SHA256, plus a one-time 160-bit **Recovery Key** (`KNX-XXXX-…`) that rotates the vault DEK. Turning 2FA off requires the password *and* a touch. |
-| **Cloud** | Google Drive and Dropbox via RFC 8252 loopback OAuth + PKCE (streaming upload/download with 50 MB guard and bounded JSON/retries). Browse, decrypt, edit and *encrypt back to source* after confirming recipients. |
-| **Share links** | Fetch encrypted files from Google Drive / Dropbox / GitHub / plain HTTPS links (http/https only, private networks blocked, 50 MB cap). Look up and upload public keys on `keys.openpgp.org`. |
+| **Hardware 2FA & Recovery** | Optional FIDO2 `hmac-secret` second factor mixed via HKDF-SHA256, plus opt-in one-time 160-bit **Recovery Key** (`KNX-XXXX-…`) for both FIDO2 and password-only vaults (DEK-rotated on recovery, can be rotated/disabled in Settings). |
+| **Cloud (Google Drive, OneDrive, Dropbox)** | Loopback OAuth2 + PKCE across Google Drive (`drive.file` / `drive.readonly` / `drive`), OneDrive / SharePoint (MS Graph chunked upload & `Shared with me`), and Dropbox. Supports subfolder browsing, `Shared with me`, targeted email sharing & permission revocation, and SHA-256 **Conflict Detection** before `Encrypt Back`. |
+| **Shared NFS / SMB (RO) & Stealth Mode** | Mount allowlisted external shared directories outside `$HOME` while preserving `Lstat` / `EvalSymlinks` safety; auto-detects `READ-ONLY (RO)` mounts, auto-refreshes incoming files via an NFS-safe folder watcher, and redirects decryption cleanly to `LocalInboxDir`; auto-discovers partner `.pub.asc` / `_TEAM_KEYS` with fingerprint review; optional **Stealth Share** (`<uuid>.knx` + `_keynix_index.pgp`) conceals real filenames & verifies SHA-256 across Drive, OneDrive, and NFS. |
+| **Share links** | Fetch encrypted files from Google Drive, OneDrive / SharePoint (`1drv.ms`, `sharepoint.com`), Dropbox, GitHub, or HTTPS URLs (private networks blocked); when OAuth-connected, streams Drive/OneDrive links up to 512 MB and opens shared folders directly. |
 | **Safe output** | File names embedded by the sender or a server are reduced to a bare name, and decrypted output never overwrites an existing file. Decompression is capped at 512 MB. |
 | **Workspace** | File explorer, inspector panel, monitored (decrypted-in-memory) items with dirty tracking, encrypted notepad, passphrase cache (default 15 min) and clipboard auto-clear (default 45 s). |
 | **Key discovery** | After unlock, Keynix looks for keys already on the computer (GnuPG keyrings and `.asc/.gpg/.pgp/.key/.pub` files in your home folder) on Linux, macOS and Windows, and asks before importing. GnuPG secret keys are exported only after you confirm, through gpg's own passphrase prompt. |
@@ -75,7 +86,7 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 
 ```bash
 make deb
-sudo dpkg -i dist/keynix_2.3.3_amd64.deb
+sudo dpkg -i dist/keynix_2.4.0_amd64.deb
 ```
 
 The package installs `/usr/bin/keynix`, a `.desktop` entry, the icon, and udev rules
@@ -131,7 +142,8 @@ keynix decrypt --in F [--pass P]       Decrypt file
 keynix sign --in F --key ID [--pass P] Create detached signature (.sig.asc)
 keynix verify --in F --sig S           Verify detached signature
 keynix fetch-link --url URL [--out F]  Fetch file from Google Drive / Dropbox / URL
-keynix recover --code C                Recover vault if FIDO2 security key is lost
+keynix recover --code C                Recover vault if FIDO2 key or password is lost
+keynix recovery-key [--disable]        Create/rotate or disable Vault Recovery Key
 keynix version                         Show version
 keynix check-update                    Check GitHub for a newer release
 ```
@@ -152,11 +164,11 @@ error. Without `--out`, output files are never overwritten: an existing name get
 
 ```text
 cmd/keynix/          CLI entry point; launches the GUI when no subcommand is given
-internal/app/        Shared application use-cases (streaming encrypt/decrypt, sign/verify, cloud)
-internal/pgp/        OpenPGP operations (keygen, streaming encrypt/decrypt, sign/verify, inspection)
-internal/vault/      Encrypted vault: Argon2id, AES-256-GCM, key slots, passphrase cache
+internal/app/        Shared application use-cases (streaming encrypt/decrypt, stealth share, conflict guard)
+internal/pgp/        OpenPGP operations (keygen, streaming encrypt/decrypt, sign/verify, trust evaluation)
+internal/vault/      Encrypted vault: Argon2id, AES-256-GCM, key/recovery slots, passphrase cache
 internal/hwkey/      FIDO2 hmac-secret enrollment/derivation, recovery keys
-internal/cloud/      Storage backend registry, Google Drive/Dropbox, OAuth, link fetcher
+internal/cloud/      Storage backend registry (Google Drive, OneDrive, Dropbox), OAuth, NFS/link fetcher
 internal/fsutil/     Safe file names, non-overwriting and atomic writes
 internal/i18n/       Language detection and translated error messages
 internal/keyscan/    Finds keys already on the computer (GnuPG, key files)

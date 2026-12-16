@@ -38,7 +38,7 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 	symPassEntry.Hide()
 
 	var keyIDByLabel = map[string]string{}
-	recipientChecks := widget.NewCheckGroup(nil, nil)
+	recPicker := ui.newSearchableRecipientPicker(nil, 110)
 
 	refreshKeys := func() {
 		snap, err := ui.store.Snapshot()
@@ -46,20 +46,15 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 			return
 		}
 		keyIDByLabel = map[string]string{}
-		var recOpts, signOpts []string
-		vi := ui.lang() == "vi"
+		var signOpts []string
 		for _, k := range snap.Keyring {
-			recLbl := recipientOptionLabel(k, vi)
-			keyIDByLabel[recLbl] = k.ID
-			recOpts = append(recOpts, recLbl)
 			if k.Kind == "keypair" {
 				signLbl := keyLabelWithID(k)
 				keyIDByLabel[signLbl] = k.ID
 				signOpts = append(signOpts, signLbl)
 			}
 		}
-		recipientChecks.Options = recOpts
-		recipientChecks.Refresh()
+		recPicker.UpdateKeys(snap.Keyring)
 		signerSelect.Options = signOpts
 		if signerSelect.Selected == "" && len(signOpts) > 0 {
 			signerSelect.SetSelected(signOpts[0])
@@ -175,8 +170,8 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 				}
 			} else {
 				wanted := map[string]bool{}
-				for _, lbl := range recipientChecks.Selected {
-					wanted[keyIDByLabel[lbl]] = true
+				for _, id := range recPicker.SelectedIDs() {
+					wanted[id] = true
 				}
 				if encryptForMeCheck.Checked {
 					if signer != nil && pgp.ValidateRecipientKey(*signer, time.Now()) == nil {
@@ -239,15 +234,14 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 		for _, id := range matched {
 			idSet[id] = true
 		}
-		var nextSel []string
-		vi := ui.lang() == "vi"
+		var nextIDs []string
 		now := time.Now()
 		for _, k := range snap.Keyring {
 			if idSet[k.ID] && pgp.ValidateRecipientKey(k, now) == nil {
-				nextSel = append(nextSel, recipientOptionLabel(k, vi))
+				nextIDs = append(nextIDs, k.ID)
 			}
 		}
-		recipientChecks.SetSelected(nextSel)
+		recPicker.SetSelected(nextIDs)
 		ui.notify(fmt.Sprintf(ui.tr("Khớp %d, thiếu %d (%s)", "Matched %d, missing %d (%s)"), len(matched), len(missing), strings.Join(missing, ", ")))
 	})
 	clearBtn := widget.NewButtonWithIcon(ui.tr("Xóa", "Clear"), theme.DeleteIcon(), func() {
@@ -259,16 +253,13 @@ func (ui *AppUI) buildNotepadTab() fyne.CanvasObject {
 	primaryBtn.Importance = widget.HighImportance
 	decryptBtn := widget.NewButtonWithIcon(ui.tr("Giải mã / Xác minh Notepad", "Decrypt / Verify Notepad"), theme.VisibilityIcon(), runDecryptVerify)
 
-	recScroll := container.NewVScroll(recipientChecks)
-	recScroll.SetMinSize(fyne.NewSize(0, 100))
-
 	content := container.NewVBox(
 		container.NewHBox(pasteBtn, copyBtn, matchEmailBtn, clearBtn),
 		banner,
 		editor,
 		container.NewHBox(signCheck, signerSelect, encryptCheck, encryptForMeCheck, symCheck),
 		symPassEntry,
-		recScroll,
+		recPicker.Root,
 		container.NewHBox(primaryBtn, decryptBtn),
 	)
 

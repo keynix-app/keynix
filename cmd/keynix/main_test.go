@@ -340,4 +340,15 @@ func TestCLIDispatchEndToEndAndPassWarning(t *testing.T) {
 	if code := runCLI([]string{"fetch-link", "--url", ""}, env); code != 1 {
 		t.Fatalf("expected fetch-link missing url exit 1, got %d", code)
 	}
+
+	// recovery-key CLI generate & disable
+	outBuf.Reset()
+	errBuf.Reset()
+	if code := runCLI([]string{"recovery-key"}, env); code != 0 || !strings.Contains(outBuf.String(), "KNX-") {
+		t.Fatalf("recovery-key enable failed: code=%d out=%q err=%q", code, outBuf.String(), errBuf.String())
+	}
+	outBuf.Reset()
+	if code := runCLI([]string{"recovery-key", "--disable"}, env); code != 0 {
+		t.Fatalf("recovery-key disable failed: code=%d err=%q", code, errBuf.String())
+	}
 }

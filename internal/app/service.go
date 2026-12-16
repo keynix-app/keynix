@@ -5,7 +5,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -172,6 +174,62 @@ func (s *Service) DownloadCloudFile(ctx context.Context, backend cloud.StorageBa
 	return backend.Download(ctx, auth, entry)
 }
 
+// DownloadCloudFileToTemp streams a cloud file (supporting Google Drive large files up to pgp.MaxDecryptedSize)
+// into a private 0600 temporary file on disk so files > 50 MB can be decrypted without buffering in RAM.
+func (s *Service) DownloadCloudFileToTemp(ctx context.Context, backend cloud.StorageBackend, auth cloud.BackendAuth, entry cloud.CloudFileEntry) (string, int64, error) {
+	if backend == nil {
+		return "", 0, errors.New("missing storage backend")
+	}
+	var rc io.ReadCloser
+	var err error
+	if backend.Descriptor().ID == "google" && entry.ID != "" {
+		rc, err = cloud.DownloadGoogleDriveStreamWithLimit(ctx, auth.AccessToken, entry.ID, pgp.MaxDecryptedSize)
+	} else if backend.Descriptor().ID == "onedrive" && entry.ID != "" {
+		rc, err = cloud.DownloadOneDriveStreamWithLimit(ctx, auth.AccessToken, entry.ID, pgp.MaxDecryptedSize)
+	} else if sb, ok := backend.(cloud.StreamingStorageBackend); ok {
+		rc, err = sb.DownloadStream(ctx, auth, entry)
+	} else {
+		data, dlErr := backend.Download(ctx, auth, entry)
+		if dlErr != nil {
+			return "", 0, dlErr
+		}
+		rc = io.NopCloser(bytes.NewReader(data))
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	defer rc.Close()
+
+	tmp, err := os.CreateTemp("", "keynix-cloud-*.tmp")
+	if err != nil {
+		return "", 0, err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return "", 0, err
+	}
+	cw := &countingWriter{w: tmp}
+	n, err := io.Copy(cw, io.LimitReader(rc, pgp.MaxDecryptedSize+1))
+	if err != nil {
+		return "", 0, err
+	}
+	if n > pgp.MaxDecryptedSize {
+		return "", 0, pgp.ErrMessageTooLarge
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, err
+	}
+	cleanup = false
+	return tmpPath, n, nil
+}
+
 // SignCleartext signs text with an OpenPGP cleartext signature via the configured crypto provider.
 func (s *Service) SignCleartext(text string, signer pgp.StoredKey, pass string, recordHistory bool) (string, error) {
 	signed, err := s.Crypto.SignCleartext(text, signer, pass)
@@ -212,6 +270,52 @@ func (s *Service) EncryptText(plainText string, recs []pgp.StoredKey, symPass st
 	return out, nil
 }
 
+func checkStrictSignerPolicy(require bool, outcome pgp.DecryptOutcome) error {
+	if !require {
+		return nil
+	}
+	v := pgp.EvaluateSignatures(outcome.Signatures)
+	if v.HasValidKnownSigner() {
+		return nil
+	}
+	switch v.Level {
+	case pgp.SigTrustUnsigned:
+		return errors.New("strict signer policy enabled: encrypted payload has no OpenPGP signature")
+	case pgp.SigTrustInvalid:
+		return fmt.Errorf("strict signer policy enabled: invalid signature (%s)", v.ErrorDetail)
+	case pgp.SigTrustUnknownSigner:
+		return fmt.Errorf("strict signer policy enabled: signer key %s is not in your keyring", v.PrimaryKeyID)
+	case pgp.SigTrustUntrustedKey:
+		return fmt.Errorf("strict signer policy enabled: signer key %s is revoked, expired, or marked untrusted", v.PrimaryKeyID)
+	default:
+		return errors.New("strict signer policy enabled: signature could not be trusted")
+	}
+}
+
+// ExportPublicKeyToDir writes a public key (.pub.asc) without overwriting
+// existing files into a writable directory for air-gapped / shared-folder exchange.
+func ExportPublicKeyToDir(key pgp.StoredKey, outDir string) (string, error) {
+	if strings.TrimSpace(key.PublicKeyArmored) == "" {
+		return "", errors.New("selected key has no public key block")
+	}
+	if !fsutil.IsDirWritable(outDir) {
+		return "", fmt.Errorf("destination directory %q is read-only or not writable", outDir)
+	}
+	base := key.Alias
+	if base == "" {
+		base = key.PrimaryUserID
+	}
+	if base == "" {
+		base = key.ID
+	}
+	shortID := key.ID
+	if len(shortID) > 8 {
+		shortID = shortID[len(shortID)-8:]
+	}
+	name := fsutil.SanitizeFilename(base, "key") + "_" + strings.ToUpper(shortID) + ".pub.asc"
+	return fsutil.WriteNewFile(outDir, name, []byte(key.PublicKeyArmored), 0o644)
+}
+
 // DecryptBytes decrypts an armored or binary PGP payload in memory and optionally logs audit history.
 func (s *Service) DecryptBytes(raw []byte, passMap map[string]string, symPass string, historyAction, historyTarget, historyDetail string) (pgp.DecryptOutcome, error) {
 	snap, err := s.Store.Snapshot()
@@ -222,33 +326,100 @@ func (s *Service) DecryptBytes(raw []byte, passMap map[string]string, symPass st
 	if err != nil {
 		return pgp.DecryptOutcome{}, err
 	}
+	if pErr := checkStrictSignerPolicy(snap.Settings.RequireTrustedSigner, out); pErr != nil {
+		if historyAction != "" && s.Store != nil {
+			s.Store.AddHistory(historyAction, historyTarget, "error", pErr.Error())
+		}
+		return pgp.DecryptOutcome{}, pErr
+	}
 	if historyAction != "" && s.Store != nil {
 		s.Store.AddHistory(historyAction, historyTarget, "success", historyDetail)
 	}
 	return out, nil
 }
 
+// ErrEncryptBackConflict is returned when the source file changed since it was decrypted.
+var ErrEncryptBackConflict = errors.New("conflict: source file changed since last decrypt — review before overwriting")
+
 // EncryptBackRequest configures re-encrypting edited plaintext back to a monitored source.
 type EncryptBackRequest struct {
-	Target       vault.MonitoredItem
-	PlainBytes   []byte
-	Recipients   []pgp.StoredKey
-	Symmetric    string
-	UseArmor     bool
-	Compress     bool
-	CloudBackend cloud.StorageBackend
-	CloudAuth    cloud.BackendAuth
+	Target                 vault.MonitoredItem
+	PlainBytes             []byte
+	Recipients             []pgp.StoredKey
+	Symmetric              string
+	UseArmor               bool
+	Compress               bool
+	CloudBackend           cloud.StorageBackend
+	CloudAuth              cloud.BackendAuth
+	ForceOverwriteConflict bool
 }
 
 // EncryptBackResult describes the outcome of EncryptBackMonitored.
 type EncryptBackResult struct {
 	NeedsCustomSave bool
 	CipherBytes     []byte
+	RemoteSHA256    string
 }
 
-// EncryptBackMonitored re-encrypts monitored plaintext, writes it back to the local file or cloud
-// backend (using UploadStream when available), and updates vault state + history on persistence.
+func computeCurrentSourceSHA256(ctx context.Context, req EncryptBackRequest) (string, bool) {
+	if req.Target.SourceType == "local-file" {
+		f, err := os.Open(req.Target.SourceName)
+		if err != nil {
+			return "", false
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, io.LimitReader(f, pgp.MaxDecryptedSize+1)); err != nil {
+			return "", false
+		}
+		return hex.EncodeToString(h.Sum(nil)), true
+	}
+	if req.CloudBackend != nil {
+		entry := cloud.CloudFileEntry{
+			ID:       req.Target.CloudFileID,
+			Name:     req.Target.SourceName,
+			Path:     req.Target.CloudPath,
+			Provider: req.Target.SourceType,
+		}
+		var rc io.ReadCloser
+		var err error
+		if req.CloudBackend.Descriptor().ID == "google" && entry.ID != "" {
+			rc, err = cloud.DownloadGoogleDriveStreamWithLimit(ctx, req.CloudAuth.AccessToken, entry.ID, pgp.MaxDecryptedSize)
+		} else if req.CloudBackend.Descriptor().ID == "onedrive" && entry.ID != "" {
+			rc, err = cloud.DownloadOneDriveStreamWithLimit(ctx, req.CloudAuth.AccessToken, entry.ID, pgp.MaxDecryptedSize)
+		} else if sb, ok := req.CloudBackend.(cloud.StreamingStorageBackend); ok {
+			rc, err = sb.DownloadStream(ctx, req.CloudAuth, entry)
+		} else {
+			data, dlErr := req.CloudBackend.Download(ctx, req.CloudAuth, entry)
+			if dlErr != nil {
+				return "", false
+			}
+			return pgp.ComputeSHA256(data), true
+		}
+		if err != nil {
+			return "", false
+		}
+		defer rc.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, io.LimitReader(rc, pgp.MaxDecryptedSize+1)); err != nil {
+			return "", false
+		}
+		return hex.EncodeToString(h.Sum(nil)), true
+	}
+	return "", false
+}
+
+// EncryptBackMonitored re-encrypts monitored plaintext, checks for optimistic source conflicts,
+// writes back to local or cloud storage, and updates vault state + history on persistence.
 func (s *Service) EncryptBackMonitored(ctx context.Context, req EncryptBackRequest) (EncryptBackResult, error) {
+	if req.Target.ReadOnly {
+		return EncryptBackResult{}, errors.New("read-only share cannot be encrypted back to source; save a local copy or encrypt a new file instead")
+	}
+	if !req.ForceOverwriteConflict && strings.TrimSpace(req.Target.EncryptedSHA256) != "" {
+		if curSHA, ok := computeCurrentSourceSHA256(ctx, req); ok && !strings.EqualFold(curSHA, req.Target.EncryptedSHA256) {
+			return EncryptBackResult{RemoteSHA256: curSHA}, ErrEncryptBackConflict
+		}
+	}
 	enc, err := s.Crypto.EncryptBytesWithProgress(
 		req.PlainBytes,
 		req.Target.DecryptedName,
@@ -282,7 +453,8 @@ func (s *Service) EncryptBackMonitored(ctx context.Context, req EncryptBackReque
 		return EncryptBackResult{NeedsCustomSave: true, CipherBytes: enc}, nil
 	}
 
-	if err := s.CommitMonitoredEncryptBack(req.Target.ID, req.Target.SourceName, req.Target.SourceType, req.PlainBytes); err != nil {
+	newCipherSHA := pgp.ComputeSHA256(enc)
+	if err := s.commitMonitoredEncryptBackWithSHA(req.Target.ID, req.Target.SourceName, req.Target.SourceType, req.PlainBytes, newCipherSHA); err != nil {
 		return EncryptBackResult{}, err
 	}
 	return EncryptBackResult{}, nil
@@ -290,11 +462,18 @@ func (s *Service) EncryptBackMonitored(ctx context.Context, req EncryptBackReque
 
 // CommitMonitoredEncryptBack marks a monitored item clean with updated content and records history.
 func (s *Service) CommitMonitoredEncryptBack(targetID, sourceName, sourceType string, plainBytes []byte) error {
+	return s.commitMonitoredEncryptBackWithSHA(targetID, sourceName, sourceType, plainBytes, "")
+}
+
+func (s *Service) commitMonitoredEncryptBackWithSHA(targetID, sourceName, sourceType string, plainBytes []byte, newCipherSHA string) error {
 	if err := s.Store.Update(func(d *vault.VaultData) error {
 		for i := range d.Monitored {
 			if d.Monitored[i].ID == targetID {
 				d.Monitored[i].ContentBytesBase64 = base64.StdEncoding.EncodeToString(plainBytes)
 				d.Monitored[i].DecryptedSHA256 = pgp.ComputeSHA256(plainBytes)
+				if newCipherSHA != "" {
+					d.Monitored[i].EncryptedSHA256 = newCipherSHA
+				}
 				d.Monitored[i].IsDirty = false
 				d.Monitored[i].LastModifiedAt = time.Now().UTC().Format(time.RFC3339)
 			}
@@ -591,23 +770,28 @@ func (s *Service) EncryptFiles(ctx context.Context, req EncryptFilesRequest) (En
 
 // DecryptFileRequest configures streaming local file decryption.
 type DecryptFileRequest struct {
-	InPath              string
-	OutPath             string
-	ForceOverwrite      bool
-	UseSenderFilename   bool
-	PassphrasesByKeyID  map[string]string
-	SymmetricPassphrase string
-	MaxOutputBytes      int64 // <= 0 uses pgp.MaxDecryptedSize
-	CaptureBytesLimit   int64 // > 0 captures OutputData when output <= limit
-	RecordHistory       bool
+	InPath               string
+	OutPath              string
+	FallbackOutDir       string // used when OutPath == "" and source dir is read-only
+	DefaultOutName       string // optional fallback decrypted filename when InPath is a temp file
+	ForceOverwrite       bool
+	UseSenderFilename    bool
+	PassphrasesByKeyID   map[string]string
+	SymmetricPassphrase  string
+	RequireTrustedSigner bool
+	MaxOutputBytes       int64 // <= 0 uses pgp.MaxDecryptedSize
+	CaptureBytesLimit    int64 // > 0 captures OutputData when output <= limit
+	RecordHistory        bool
 }
 
 // DecryptFileResult contains the written path, byte count, and PGP verification metadata.
 type DecryptFileResult struct {
-	OutputPath   string
-	BytesWritten int64
-	OutputData   []byte
-	Outcome      pgp.DecryptOutcome
+	OutputPath        string
+	BytesWritten      int64
+	OutputData        []byte
+	Outcome           pgp.DecryptOutcome
+	SourceReadOnly    bool
+	RedirectedToInbox bool
 }
 
 // DecryptFile validates the encrypted regular file, streams decryption directly to a collision-free
@@ -635,10 +819,36 @@ func (s *Service) DecryptFile(req DecryptFileRequest) (DecryptFileResult, error)
 
 	// Write decrypted output to a secure temp file in target directory first so we learn
 	// the literal-data filename before committing the final collision-free name.
-	targetDir := filepath.Dir(req.InPath)
+	sourceDir := filepath.Dir(req.InPath)
+	targetDir := sourceDir
+	sourceRO := false
+	redirected := false
 	if req.OutPath != "" {
 		targetDir = filepath.Dir(req.OutPath)
+		sourceRO = !fsutil.IsDirWritable(sourceDir)
+	} else if !fsutil.IsDirWritable(targetDir) {
+		sourceRO = true
+		fallback := strings.TrimSpace(req.FallbackOutDir)
+		if fallback == "" {
+			fallback = strings.TrimSpace(snap.Settings.LocalInboxDir)
+		}
+		if fallback == "" {
+			var dErr error
+			fallback, dErr = fsutil.DefaultInboxDir()
+			if dErr != nil {
+				return DecryptFileResult{}, dErr
+			}
+		}
+		if mkErr := os.MkdirAll(fallback, 0o700); mkErr != nil {
+			return DecryptFileResult{}, fmt.Errorf("source folder is read-only and failed to create local inbox %q: %w", fallback, mkErr)
+		}
+		if !fsutil.IsDirWritable(fallback) {
+			return DecryptFileResult{}, fmt.Errorf("source folder is read-only and local inbox %q is not writable", fallback)
+		}
+		targetDir = fallback
+		redirected = true
 	}
+
 	tmp, err := os.CreateTemp(targetDir, ".keynix-dec-*.tmp")
 	if err != nil {
 		return DecryptFileResult{}, err
@@ -677,6 +887,13 @@ func (s *Service) DecryptFile(req DecryptFileRequest) (DecryptFileResult, error)
 	if err != nil {
 		return DecryptFileResult{}, err
 	}
+	strictSigner := req.RequireTrustedSigner || snap.Settings.RequireTrustedSigner
+	if pErr := checkStrictSignerPolicy(strictSigner, outcome); pErr != nil {
+		if req.RecordHistory && s.Store != nil {
+			s.Store.AddHistory("decrypt", filepath.Base(req.InPath), "error", pErr.Error())
+		}
+		return DecryptFileResult{}, pErr
+	}
 	if err := tmp.Sync(); err != nil {
 		return DecryptFileResult{}, err
 	}
@@ -685,6 +902,9 @@ func (s *Service) DecryptFile(req DecryptFileRequest) (DecryptFileResult, error)
 	}
 
 	defaultName := pgp.StripPgpExtension(filepath.Base(req.InPath))
+	if strings.TrimSpace(req.DefaultOutName) != "" {
+		defaultName = req.DefaultOutName
+	}
 	if req.UseSenderFilename && outcome.OriginalFilename != "" {
 		defaultName = outcome.OriginalFilename
 	}
@@ -704,10 +924,12 @@ func (s *Service) DecryptFile(req DecryptFileRequest) (DecryptFileResult, error)
 		s.Store.AddHistory("decrypt", filepath.Base(req.InPath), "success", filepath.Base(finalPath))
 	}
 	return DecryptFileResult{
-		OutputPath:   finalPath,
-		BytesWritten: cw.n,
-		OutputData:   outcome.Data,
-		Outcome:      outcome,
+		OutputPath:        finalPath,
+		BytesWritten:      cw.n,
+		OutputData:        outcome.Data,
+		Outcome:           outcome,
+		SourceReadOnly:    sourceRO,
+		RedirectedToInbox: redirected,
 	}, nil
 }
 

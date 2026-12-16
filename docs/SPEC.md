@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 2.3.3 |
+| Version | 2.4.0 |
 | App ID | `org.keynix.desktop` |
 | Module | `github.com/keynix-app/keynix` |
 | Language / UI | Go 1.26, Fyne v2.8 |
@@ -18,7 +18,7 @@ storage. It ships as a single Go binary that:
 2. encrypts, decrypts, signs and verifies files and text,
 3. keeps all sensitive state (keys, tokens, history, settings) in one encrypted vault,
 4. optionally requires a FIDO2 security key to open that vault,
-5. works with files on the local disk, on Google Drive / Dropbox, or behind a share link.
+5. works with files on the local disk, allowlisted read-only/RW shared mounts (NFS/SMB), Google Drive, OneDrive / SharePoint, Dropbox, or behind a share link, including optional **Stealth Share** (`<uuid>.knx` + `_keynix_index.pgp`) zero-knowledge filename packaging.
 
 Out of scope: email client integration, smart-card (OpenPGP card) private-key operations, key
 server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults.
@@ -56,11 +56,11 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | Package | Responsibility |
 |---|---|
 | `cmd/keynix` | Entry point. No argument or `gui` starts the Fyne app; otherwise runs a CLI subcommand. |
-| `internal/app` | Shared application use cases for both GUI and CLI: recipient resolution, safe key import, streaming file & zipped-folder encryption, streaming decryption. |
-| `internal/pgp` | `Provider` abstraction (`OpenPGPProvider`) over `ProtonMail/go-crypto/openpgp`: key generation, revocation certificates, parsing, inspection, certification, streaming encrypt/decrypt (`EncryptStream`, `DecryptStream`), sign/verify, recipient discovery, armor detection. |
-| `internal/vault` | `Store`: vault file format, key slots, unlock/lock, atomic persistence, history, settings, passphrase cache. |
+| `internal/app` | Shared application use cases for both GUI and CLI: recipient resolution, safe key import, streaming file & zipped-folder encryption, streaming decryption with read-only inbox redirect, Stealth Share (`<uuid>.knx` + `_keynix_index.pgp`), and `Encrypt Back` SHA-256 conflict detection. |
+| `internal/pgp` | `Provider` abstraction (`OpenPGPProvider`) over `ProtonMail/go-crypto/openpgp`: key generation, revocation certificates, parsing, inspection, certification, streaming encrypt/decrypt (`EncryptStream`, `DecryptStream`), sign/verify, signature trust evaluation, recipient discovery, armor detection. |
+| `internal/vault` | `Store`: vault file format, password/hardware/opt-in recovery slots, unlock/lock, atomic persistence, history, settings (`TrustedSharedDirs`, `LocalInboxDir`, `RequireTrustedSigner`), passphrase cache. |
 | `internal/hwkey` | FIDO2 device enumeration, `hmac-secret` enrollment and derivation, HKDF combination, recovery-key generation. |
-| `internal/cloud` | `StorageBackend` registry (Google Drive, Dropbox), loopback OAuth + PKCE, share-link normalisation and fetch, `keys.openpgp.org` lookup/upload. |
+| `internal/cloud` | `StorageBackend` registry (Google Drive, OneDrive/SharePoint via MS Graph, Dropbox), loopback OAuth + PKCE, targeted permission invite/revoke, allowlisted shared mount browsing (`BrowseLocalWithRoots`), share-link normalisation and fetch, `keys.openpgp.org` lookup/upload. |
 | `internal/fsutil` | Safe file names for untrusted input, non-overwriting writes (`O_EXCL`), atomic fsync+rename writes. |
 | `internal/i18n` | Language detection (vi/en) and translation of backend error messages. |
 | `internal/keyscan` | Finds existing keys (GnuPG, key files) on Linux, macOS and Windows. |
@@ -140,10 +140,10 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 
 | ID | Requirement |
 |---|---|
-| L-1 | Connect Google Drive and Dropbox with OAuth 2.0 authorization-code + PKCE (S256), using a loopback redirect on an ephemeral `127.0.0.1` port that is closed after the exchange (RFC 8252). Google Drive supports toggling between full `drive` and narrower `drive.file` scopes. |
+| L-1 | Connect Google Drive (`drive.file`, `drive.readonly`, `drive`), OneDrive / SharePoint (`Files.ReadWrite`, `Files.Read.All`, `Files.ReadWrite.All`), and Dropbox with OAuth 2.0 authorization-code + PKCE (S256), using a loopback redirect on an ephemeral `127.0.0.1` port closed after exchange (RFC 8252). Supports subfolder browsing, `Shared with me`, targeted email sharing, and permission revocation. |
 | L-2 | Tokens (and refresh tokens) are stored only inside the encrypted vault, under `cloudAuth.accounts[<backend id>]`, and expired access tokens are automatically refreshed via `RefreshToken` and persisted back to the vault. |
 | L-3 | Backends implement `List`, `Download`, `Upload`, `Share`; new backends register through `cloud.RegisterBackend`. |
-| L-4 | `fetch-link` accepts Google Drive, Dropbox, GitHub and plain URLs, rewrites them to direct-download URLs, allows only `http`/`https`, blocks `localhost` (including trailing-dot / subdomains), `.local`/`.internal`, and private/CGNAT/loopback/multicast IPs across initial requests and up to 5 HTTP redirects (stripping `Authorization`/`Cookie` on redirects), and caps downloads at 50 MB. Browser launches (`OpenBrowserURL`) also enforce `http`/`https`. |
+| L-4 | `fetch-link` accepts Google Drive, OneDrive/SharePoint (`1drv.ms`, `onedrive.live.com`, `*.sharepoint.com`), Dropbox, GitHub and plain URLs, allows only `http`/`https`, blocks private/CGNAT/loopback/local IPs across up to 5 HTTP redirects (stripping `Authorization`/`Cookie`), and caps unauthenticated HTTP fetches at 50 MB (or streams via Drive/OneDrive API up to 512 MB when authenticated). |
 | L-5 | Public-key lookup by e-mail, fingerprint or key ID, and upload, via `keys.openpgp.org` VKS API (responses capped at 2 MB for lookup, 1 MB for upload). |
 
 ### 3.6b Key discovery and updates
@@ -180,6 +180,7 @@ server synchronisation beyond `keys.openpgp.org`, multi-user or networked vaults
 | `keynix verify --in F --sig S` | Verify detached signature. |
 | `keynix fetch-link --url U [--out F]` | Download from a share link (no vault needed). |
 | `keynix recover --code C [--new-pass P]` | Recovery-key unlock; prompts for the new password when `--new-pass` is omitted. |
+| `keynix recovery-key [--disable]` | Generate, rotate, or disable the one-time Vault Recovery Key (`KNX-…`). |
 | `keynix version` / `help` | Info. |
 
 Commands that touch the vault prompt for the Master Password (no echo) unless
@@ -202,7 +203,7 @@ is set, then wait for a touch. When creating a vault interactively the password 
 }
 ```
 
-`hardwareSlot` and `recoverySlot` are present only when 2FA is on. Any other `version` is rejected.
+`hardwareSlot` is present when FIDO2 2FA is on; `recoverySlot` is present when a one-time Recovery Key is enabled (automatically during FIDO2 enrollment, or opt-in for password-only vaults). Any other `version` is rejected.
 
 `VaultData` holds `keyring`, `monitored`, `history`, `cloudAuth` and `settings`.
 

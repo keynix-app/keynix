@@ -9,6 +9,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -78,7 +79,9 @@ func (ui *AppUI) makeNavButton(navID, label string, icon fyne.Resource, badge st
 	}
 
 	var bg fyne.CanvasObject
-	var leftBar fyne.CanvasObject = canvas.NewRectangle(color.Transparent)
+	barSpacer := canvas.NewRectangle(color.Transparent)
+	barSpacer.SetMinSize(fyne.NewSize(3, 20))
+	var leftBar fyne.CanvasObject = barSpacer
 	if active {
 		r := canvas.NewRectangle(subtleBg)
 		r.CornerRadius = 6
@@ -102,13 +105,18 @@ func (ui *AppUI) makeNavButton(navID, label string, icon fyne.Resource, badge st
 	if active {
 		style = fyne.TextStyle{Bold: true}
 	}
-	txt := canvas.NewText("      "+fullLabel, lblCol)
+	txt := canvas.NewText(fullLabel, lblCol)
 	txt.TextSize = 13.5
 	txt.TextStyle = style
+	txt.Alignment = fyne.TextAlignLeading
+
+	iconGap := canvas.NewRectangle(color.Transparent)
+	iconGap.SetMinSize(fyne.NewSize(25, 1))
+	labelRow := container.NewVBox(layout.NewSpacer(), txt, layout.NewSpacer())
 
 	sizer := canvas.NewRectangle(color.Transparent)
 	sizer.SetMinSize(fyne.NewSize(188, 35))
-	return container.NewStack(sizer, bg, btn, container.NewBorder(nil, nil, leftBar, nil, container.NewCenter(container.NewBorder(nil, nil, container.NewPadded(txt), nil))))
+	return container.NewStack(sizer, bg, btn, container.NewBorder(nil, nil, container.NewHBox(leftBar, iconGap), nil, labelRow))
 }
 
 // makeSlimProgressBar renders a 4px progress meter.

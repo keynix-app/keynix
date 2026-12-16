@@ -21,6 +21,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/cloud"
+	"github.com/keynix-app/keynix/internal/fsutil"
 	"github.com/keynix-app/keynix/internal/i18n"
 	"github.com/keynix-app/keynix/internal/pgp"
 	"github.com/keynix-app/keynix/internal/vault"
@@ -205,18 +206,135 @@ func sha256File(path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// MonitoredItemOpts supplies optional P0 sharing metadata when adding a decrypted workspace item.
+type MonitoredItemOpts struct {
+	ReadOnly        bool
+	LocalOutputPath string
+}
+
+func (ui *AppUI) formatSignatureSummary(sigs []pgp.SignatureInfo) string {
+	v := pgp.EvaluateSignatures(sigs)
+	switch v.Level {
+	case pgp.SigTrustVerifiedTrusted:
+		return fmt.Sprintf(ui.tr("Đã xác minh (Tin cậy): %s [%s]", "Verified (Trusted): %s [%s]"), v.PrimarySigner, v.PrimaryKeyID)
+	case pgp.SigTrustVerifiedImported:
+		return fmt.Sprintf(ui.tr("Đã xác minh (Trong Kho khóa): %s [%s]", "Verified (In Keyring): %s [%s]"), v.PrimarySigner, v.PrimaryKeyID)
+	case pgp.SigTrustUntrustedKey:
+		return fmt.Sprintf(ui.tr("CẢNH BÁO: Khóa ký %s đã thu hồi/hết hạn/không tin cậy", "WARNING: Signer key %s revoked/expired/untrusted"), v.PrimaryKeyID)
+	case pgp.SigTrustUnknownSigner:
+		return fmt.Sprintf(ui.tr("Cảnh báo: Chữ ký từ khóa chưa có trong Kho (%s)", "Caution: Unknown signer key (%s)"), v.PrimaryKeyID)
+	case pgp.SigTrustInvalid:
+		return fmt.Sprintf(ui.tr("NGUY HIỂM: Chữ ký KHÔNG hợp lệ (%s)", "DANGER: Invalid signature (%s)"), v.ErrorDetail)
+	default:
+		return ui.tr("Không có chữ ký người gửi", "Unsigned (no sender signature)")
+	}
+}
+
+func (ui *AppUI) showSignatureAlertIfNeeded(out pgp.DecryptOutcome) {
+	v := pgp.EvaluateSignatures(out.Signatures)
+	switch v.Level {
+	case pgp.SigTrustInvalid:
+		dialog.ShowInformation(
+			ui.tr("Cảnh báo chữ ký không hợp lệ", "Invalid Signature Warning"),
+			ui.sigStatus(false, v.PrimarySigner, v.PrimaryKeyID, v.ErrorDetail),
+			ui.win,
+		)
+	case pgp.SigTrustUntrustedKey:
+		dialog.ShowInformation(
+			ui.tr("Cảnh báo khóa ký không đáng tin cậy", "Untrusted Signer Key Warning"),
+			fmt.Sprintf(ui.tr(
+				"Tệp được ký bởi khóa %s (%s), nhưng khóa này đã bị THU HỒI, HẾT HẠN, hoặc bị đánh dấu KHÔNG TIN CẬY (never).\nHãy kiểm tra lại trước khi sử dụng nội dung.",
+				"Signed by key %s (%s), which is REVOKED, EXPIRED, or marked UNTRUSTED (never).\nVerify provenance before relying on this file.",
+			), v.PrimarySigner, v.PrimaryKeyID),
+			ui.win,
+		)
+	case pgp.SigTrustUnknownSigner:
+		dialog.ShowInformation(
+			ui.tr("Chữ ký từ khóa chưa nhập", "Unknown Signer Key"),
+			fmt.Sprintf(ui.tr(
+				"Tệp có chữ ký bởi Key ID %s nhưng chưa có Public Key này trong Kho khóa để xác minh.\nHãy nhập .pub.asc của người gửi (hoặc tìm trên keys.openpgp.org) để xác thực.",
+				"File carries a signature from Key ID %s, which is not in your Keyring yet.\nImport the sender's .pub.asc key to verify authenticity.",
+			), v.PrimaryKeyID),
+			ui.win,
+		)
+	case pgp.SigTrustUnsigned:
+		dialog.ShowInformation(
+			ui.tr("Lưu ý: Tệp không có chữ ký số", "Notice: Unsigned File"),
+			ui.tr(
+				"Giải mã thành công, nhưng tệp này KHÔNG có chữ ký OpenPGP của người gửi.\nVới các tệp nhận từ thư mục chia sẻ / Cloud, nên yêu cầu người gửi ký kèm khóa riêng để chống giả mạo.",
+				"Decrypted successfully, but this payload has NO sender OpenPGP signature.\nWhen receiving via shared folders or cloud links, ask the sender to sign to prevent tampering or spoofing.",
+			),
+			ui.win,
+		)
+	}
+}
+
+func (ui *AppUI) resolveLocalInboxDir() string {
+	if ui.store != nil {
+		if snap, err := ui.store.Snapshot(); err == nil && strings.TrimSpace(snap.Settings.LocalInboxDir) != "" {
+			return strings.TrimSpace(snap.Settings.LocalInboxDir)
+		}
+	}
+	if def, err := fsutil.DefaultInboxDir(); err == nil {
+		return def
+	}
+	return os.TempDir()
+}
+
+func (ui *AppUI) addTrustedSharedDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return errors.New(ui.tr("Đường dẫn thư mục trống", "Empty folder path"))
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.New(ui.tr("Thư mục chia sẻ không tồn tại hoặc không truy cập được", "Shared folder does not exist or is inaccessible"))
+	}
+	return ui.store.Update(func(d *vault.VaultData) error {
+		for _, existing := range d.Settings.TrustedSharedDirs {
+			if existing == dir {
+				return nil
+			}
+		}
+		d.Settings.TrustedSharedDirs = append(d.Settings.TrustedSharedDirs, dir)
+		return nil
+	})
+}
+
+func (ui *AppUI) removeTrustedSharedDir(dir string) error {
+	return ui.store.Update(func(d *vault.VaultData) error {
+		next := make([]string, 0, len(d.Settings.TrustedSharedDirs))
+		for _, cur := range d.Settings.TrustedSharedDirs {
+			if cur != dir {
+				next = append(next, cur)
+			}
+		}
+		d.Settings.TrustedSharedDirs = next
+		return nil
+	})
+}
+
 func (ui *AppUI) addMonitoredItem(
 	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
 	encBytes []byte,
 	out pgp.DecryptOutcome,
 ) string {
-	return ui.addMonitoredItemWithCipherSHA(sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL, pgp.ComputeSHA256(encBytes), out)
+	return ui.addMonitoredItemWithOpts(sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL, pgp.ComputeSHA256(encBytes), out, MonitoredItemOpts{})
 }
 
 func (ui *AppUI) addMonitoredItemWithCipherSHA(
 	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
 	encSHA256 string,
 	out pgp.DecryptOutcome,
+) string {
+	return ui.addMonitoredItemWithOpts(sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL, encSHA256, out, MonitoredItemOpts{})
+}
+
+func (ui *AppUI) addMonitoredItemWithOpts(
+	sourceName, decryptedName, sourceType, provider, fileID, filePath, sourceURL string,
+	encSHA256 string,
+	out pgp.DecryptOutcome,
+	opts MonitoredItemOpts,
 ) string {
 	snap, _ := ui.store.Snapshot()
 	b := make([]byte, 12)
@@ -259,6 +377,9 @@ func (ui *AppUI) addMonitoredItemWithCipherSHA(
 		LastModifiedAt:     now,
 		IsDirty:            false,
 		IsSymmetric:        out.IsSymmetric,
+		ReadOnly:           opts.ReadOnly,
+		LocalOutputPath:    opts.LocalOutputPath,
+		SignatureSummary:   ui.formatSignatureSummary(out.Signatures),
 	}
 	if uErr := ui.store.Update(func(d *vault.VaultData) error {
 		d.Monitored = append([]vault.MonitoredItem{item}, d.Monitored...)
@@ -649,4 +770,156 @@ func (ui *AppUI) freshCloudAuth(ctx context.Context, provider string) (cloud.Bac
 			return nil
 		})
 	})
+}
+
+type recipientPicker struct {
+	Root        *fyne.Container
+	SearchEntry *widget.Entry
+	Checks      *widget.CheckGroup
+	SelectedIDs func() []string
+	SetSelected func(ids []string)
+	UpdateKeys  func(keys []pgp.StoredKey)
+}
+
+func matchesRecipientQuery(k pgp.StoredKey, q string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return true
+	}
+	var tagParts []string
+	for _, t := range k.Tags {
+		tagParts = append(tagParts, t, "#"+t)
+	}
+	haystack := strings.ToLower(strings.Join([]string{
+		k.ID,
+		k.Fingerprint,
+		k.Alias,
+		k.Name,
+		k.Email,
+		k.PrimaryUserID,
+		strings.Join(k.UserIDs, " "),
+		strings.Join(tagParts, " "),
+	}, " "))
+	return strings.Contains(haystack, q)
+}
+
+func (ui *AppUI) newSearchableRecipientPicker(keys []pgp.StoredKey, minListHeight float32) *recipientPicker {
+	allKeys := append([]pgp.StoredKey(nil), keys...)
+	selected := map[string]bool{}
+	idByLabel := map[string]string{}
+
+	searchEntry := widget.NewEntry()
+	searchEntry.SetPlaceHolder(ui.tr("Tìm người nhận (tên, alias, email, #tag, Key ID)...", "Search recipients (name, alias, email, #tag, Key ID)..."))
+
+	countLbl := ui.makeMutedText("", 11.5)
+	emptyLbl := ui.makeMutedText(ui.tr("Không khớp khóa nào", "No matching keys"), 11.5)
+	emptyLbl.Hide()
+
+	checks := widget.NewCheckGroup(nil, nil)
+	scroll := container.NewVScroll(checks)
+	if minListHeight > 0 {
+		scroll.SetMinSize(fyne.NewSize(0, minListHeight))
+	}
+
+	var onChecksChanged func([]string)
+	updateCount := func() {
+		n := 0
+		for _, k := range allKeys {
+			if selected[k.ID] {
+				n++
+			}
+		}
+		if n > 0 {
+			countLbl.Text = fmt.Sprintf(ui.tr("Đã chọn: %d/%d", "Selected: %d/%d"), n, len(allKeys))
+		} else {
+			countLbl.Text = fmt.Sprintf(ui.tr("Tổng: %d khóa", "Total: %d key(s)"), len(allKeys))
+		}
+		countLbl.Refresh()
+	}
+
+	syncVisible := func() {
+		vi := ui.lang() == "vi"
+		q := searchEntry.Text
+		idByLabel = map[string]string{}
+		var opts []string
+		var sel []string
+		for _, k := range allKeys {
+			if !matchesRecipientQuery(k, q) {
+				continue
+			}
+			lbl := recipientOptionLabel(k, vi)
+			idByLabel[lbl] = k.ID
+			opts = append(opts, lbl)
+			if selected[k.ID] {
+				sel = append(sel, lbl)
+			}
+		}
+		checks.OnChanged = nil
+		checks.Options = opts
+		checks.SetSelected(sel)
+		checks.Refresh()
+		checks.OnChanged = onChecksChanged
+		if len(opts) == 0 && len(allKeys) > 0 {
+			emptyLbl.Show()
+		} else {
+			emptyLbl.Hide()
+		}
+		updateCount()
+	}
+
+	onChecksChanged = func(sel []string) {
+		selSet := map[string]bool{}
+		for _, lbl := range sel {
+			selSet[lbl] = true
+		}
+		// Update only keys currently visible under the active filter; preserve hidden selections.
+		for _, lbl := range checks.Options {
+			if id, ok := idByLabel[lbl]; ok {
+				if selSet[lbl] {
+					selected[id] = true
+				} else {
+					delete(selected, id)
+				}
+			}
+		}
+		updateCount()
+	}
+	checks.OnChanged = onChecksChanged
+	searchEntry.OnChanged = func(string) { syncVisible() }
+
+	clearSelBtn := widget.NewButton(ui.tr("Bỏ chọn", "Clear"), func() {
+		clear(selected)
+		syncVisible()
+	})
+	clearSelBtn.Importance = widget.LowImportance
+
+	topRow := container.NewBorder(nil, nil, nil, container.NewHBox(countLbl, clearSelBtn), searchEntry)
+	root := container.NewVBox(topRow, emptyLbl, scroll)
+	syncVisible()
+
+	return &recipientPicker{
+		Root:        root,
+		SearchEntry: searchEntry,
+		Checks:      checks,
+		SelectedIDs: func() []string {
+			var out []string
+			for _, k := range allKeys {
+				if selected[k.ID] {
+					out = append(out, k.ID)
+				}
+			}
+			return out
+		},
+		SetSelected: func(ids []string) {
+			clear(selected)
+			for _, id := range ids {
+				selected[id] = true
+			}
+			syncVisible()
+		},
+		UpdateKeys: func(next []pgp.StoredKey) {
+			allKeys = append([]pgp.StoredKey(nil), next...)
+			syncVisible()
+		},
+	}
 }

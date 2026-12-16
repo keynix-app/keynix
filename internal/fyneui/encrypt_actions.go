@@ -17,6 +17,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 	"github.com/keynix-app/keynix/internal/app"
 	"github.com/keynix-app/keynix/internal/cloud"
+	"github.com/keynix-app/keynix/internal/fsutil"
 	"github.com/keynix-app/keynix/internal/pgp"
 )
 
@@ -52,20 +53,15 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 	methodRadio.SetSelected(methodRadio.Options[0])
 
 	keyIDByLbl := map[string]string{}
-	var recOpts []string
 	signOpts := []string{ui.tr("Không ký số", "Do not sign")}
-	vi := ui.lang() == "vi"
 	for _, k := range snap.Keyring {
-		recLbl := recipientOptionLabel(k, vi)
-		keyIDByLbl[recLbl] = k.ID
-		recOpts = append(recOpts, recLbl)
 		if k.Kind == "keypair" {
 			signLbl := keyLabelWithID(k)
 			keyIDByLbl[signLbl] = k.ID
 			signOpts = append(signOpts, signLbl)
 		}
 	}
-	recChecks := widget.NewCheckGroup(recOpts, nil)
+	recPicker := ui.newSearchableRecipientPicker(snap.Keyring, 145)
 	signerSelect := widget.NewSelect(signOpts, nil)
 	signerSelect.SetSelected(signOpts[0])
 
@@ -77,10 +73,10 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 	methodRadio.OnChanged = func(s string) {
 		if s == methodRadio.Options[1] {
 			symBox.Show()
-			recChecks.Hide()
+			recPicker.Root.Hide()
 		} else {
 			symBox.Hide()
-			recChecks.Show()
+			recPicker.Root.Show()
 		}
 	}
 
@@ -88,10 +84,17 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 	armorCheck.SetChecked(snap.Settings.DefaultArmorOutput)
 	compCheck := widget.NewCheck(ui.tr("Nén dữ liệu (Zlib)", "Compress (Zlib)"), nil)
 	compCheck.SetChecked(snap.Settings.DefaultCompress)
+	stealthCheck := widget.NewCheck(ui.tr("Đóng gói Stealth (ẩn tên tệp thật -> .knx + _keynix_index.pgp)", "Stealth Share (hide filenames -> .knx + _keynix_index.pgp)"), nil)
 
+	defaultDir := filepath.Dir(paths[0])
+	sourceWritable := fsutil.IsDirWritable(defaultDir)
 	localSameOpt := ui.tr("Lưu tại máy (cùng thư mục)", "Save Locally (Same Folder)")
 	localCustomOpt := ui.tr("Lưu tại máy (chọn thư mục...)", "Save Locally (Choose Folder...)")
-	destOpts := []string{localSameOpt, localCustomOpt}
+	var destOpts []string
+	if sourceWritable {
+		destOpts = append(destOpts, localSameOpt)
+	}
+	destOpts = append(destOpts, localCustomOpt)
 	destBackendByLabel := map[string]cloud.StorageBackend{}
 	for _, b := range cloud.ListBackends() {
 		d := b.Descriptor()
@@ -100,9 +103,12 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 	}
 	destSelect := widget.NewSelect(destOpts, nil)
 
-	defaultDir := filepath.Dir(paths[0])
 	customDirEntry := widget.NewEntry()
-	customDirEntry.SetText(defaultDir)
+	if sourceWritable {
+		customDirEntry.SetText(defaultDir)
+	} else {
+		customDirEntry.SetText(ui.resolveLocalInboxDir())
+	}
 	customDirEntry.SetPlaceHolder(ui.tr("Đường dẫn thư mục lưu...", "Output folder path..."))
 	browseDirBtn := widget.NewButtonWithIcon(ui.tr("Chọn...", "Browse..."), theme.FolderOpenIcon(), func() {
 		dialog.ShowFolderOpen(func(lu fyne.ListableURI, err error) {
@@ -125,12 +131,17 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 			customDirBox.Hide()
 		}
 	}
-	destSelect.SetSelected(localSameOpt)
+	if sourceWritable {
+		destSelect.SetSelected(localSameOpt)
+	} else {
+		destSelect.SetSelected(localCustomOpt)
+		customDirBox.Show()
+	}
 
 	body := container.NewVScroll(container.NewVBox(
 		widget.NewLabel(fmt.Sprintf("%s: %s (%d)", ui.tr("Đầu vào", "Targets"), filepath.Base(paths[0]), len(paths))),
 		methodRadio,
-		recChecks,
+		recPicker.Root,
 		symBox,
 		widget.NewForm(
 			widget.NewFormItem(ui.tr("Ký bằng khóa", "Sign as"), signerSelect),
@@ -138,6 +149,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 		),
 		customDirBox,
 		container.NewHBox(armorCheck, compCheck),
+		stealthCheck,
 	))
 
 	d := ui.newConfirmSheet(ui.tr("Cấu hình Mã hóa OpenPGP", "OpenPGP Encryption Options"), ui.tr("Mã hóa ngay", "Encrypt Now"), ui.tr("Hủy", "Cancel"), body, func(ok bool) {
@@ -153,8 +165,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 			}
 			symPass = sym1.Text
 		} else {
-			for _, lbl := range recChecks.Selected {
-				id := keyIDByLbl[lbl]
+			for _, id := range recPicker.SelectedIDs() {
 				for _, k := range snap.Keyring {
 					if k.ID == id {
 						recs = append(recs, k)
@@ -201,9 +212,12 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 			}
 		} else if destSelect.Selected == localCustomOpt {
 			outDir = strings.TrimSpace(customDirEntry.Text)
+			if outDir == ui.resolveLocalInboxDir() {
+				_ = os.MkdirAll(outDir, 0o700)
+			}
 			fi, statErr := os.Stat(outDir)
-			if statErr != nil || !fi.IsDir() {
-				ui.showErr(errors.New(ui.tr("Thư mục lưu không hợp lệ", "Invalid output folder")))
+			if statErr != nil || !fi.IsDir() || !fsutil.IsDirWritable(outDir) {
+				ui.showErr(errors.New(ui.tr("Thư mục lưu không hợp lệ hoặc chỉ đọc", "Output folder is invalid or read-only")))
 				return
 			}
 		}
@@ -218,6 +232,7 @@ func (ui *AppUI) showEncryptConfigDialog(paths []string, isFolder bool) {
 				signPass:     signPass,
 				useArmor:     armorCheck.Checked,
 				compress:     compCheck.Checked,
+				stealth:      stealthCheck.Checked,
 				destLabel:    destSelect.Selected,
 				outDir:       outDir,
 				cloudBackend: cloudBackend,
@@ -244,6 +259,7 @@ type encryptJobRequest struct {
 	signPass     string
 	useArmor     bool
 	compress     bool
+	stealth      bool
 	destLabel    string
 	outDir       string
 	cloudBackend cloud.StorageBackend
@@ -318,6 +334,53 @@ func (ui *AppUI) runEncryptJob(req encryptJobRequest) {
 		var cloudName string
 		if req.cloudBackend != nil {
 			cloudName = req.cloudBackend.Descriptor().DisplayName
+		}
+
+		if req.stealth {
+			emitProgress(trLocal("Đang đóng gói Stealth Share...", "Packaging Stealth Share..."), filepath.Base(req.paths[0]), 0.25, true)
+			subdir := ""
+			if req.cloudBackend != nil && (req.cloudBackend.Descriptor().ID == "google" || req.cloudBackend.Descriptor().ID == "onedrive") {
+				subdir = "Keynix-Stealth-" + time.Now().Format("20060102-150405")
+			}
+			stealthRes, sErr := app.NewService(ui.store, nil).CreateStealthShare(context.Background(), app.StealthShareRequest{
+				Paths:               req.paths,
+				Title:               filepath.Base(req.paths[0]),
+				AccessHint:          "read-only",
+				OutDir:              outDir,
+				CloudBackend:        req.cloudBackend,
+				CloudAuth:           req.cloudAuth,
+				CreateCloudSubdir:   subdir,
+				Recipients:          req.recs,
+				SymmetricPassphrase: req.symPass,
+				SigningKey:          req.signer,
+				SigningPassphrase:   req.signPass,
+				UseArmor:            req.useArmor,
+				Compress:            req.compress,
+				RecordHistory:       true,
+			})
+			if sErr != nil {
+				failJob(sErr)
+				return
+			}
+			notice := fmt.Sprintf(trLocal("Đã đóng gói Stealth (%d tệp) -> %s", "Created Stealth Share (%d file(s)) -> %s"), stealthRes.EntryCount, stealthRes.IndexPath)
+			if req.cloudBackend != nil {
+				notice = fmt.Sprintf(trLocal("Đã tải Stealth Share (%d tệp) lên %s", "Uploaded Stealth Share (%d file(s)) to %s"), stealthRes.EntryCount, cloudName)
+			}
+			fyne.Do(func() {
+				ui.batchQueue = nil
+				if ui.reloadLocal != nil {
+					ui.reloadLocal()
+				}
+				ui.refreshAll()
+				if ui.progressGen == myGen && ui.setLocalProgress != nil {
+					ui.setLocalProgress(true, trLocal("Hoàn tất Stealth Share", "Stealth Share complete"), app.StealthIndexFilename, 1.0)
+				}
+				ui.notify(notice)
+				if req.onDone != nil {
+					req.onDone(stealthRes.IndexPath, nil)
+				}
+			})
+			return
 		}
 
 		res, encErr := app.NewService(ui.store, nil).EncryptFiles(context.Background(), app.EncryptFilesRequest{
@@ -425,13 +488,16 @@ func (ui *AppUI) decryptLocalFileToWorkspace(filePath string) {
 	}
 	ui.resolveDecryptPassphrases(peek, func(passMap map[string]string, symPass string) {
 		const maxWorkspaceCaptureBytes int64 = 16 << 20
+		snap, _ := ui.store.Snapshot()
 		res, decErr := app.NewService(ui.store, nil).DecryptFile(app.DecryptFileRequest{
-			InPath:              filePath,
-			UseSenderFilename:   true,
-			PassphrasesByKeyID:  passMap,
-			SymmetricPassphrase: symPass,
-			CaptureBytesLimit:   maxWorkspaceCaptureBytes,
-			RecordHistory:       true,
+			InPath:               filePath,
+			FallbackOutDir:       ui.resolveLocalInboxDir(),
+			UseSenderFilename:    true,
+			PassphrasesByKeyID:   passMap,
+			SymmetricPassphrase:  symPass,
+			RequireTrustedSigner: snap.Settings.RequireTrustedSigner,
+			CaptureBytesLimit:    maxWorkspaceCaptureBytes,
+			RecordHistory:        true,
 		})
 		if decErr != nil {
 			ui.showErr(decErr)
@@ -442,7 +508,10 @@ func (ui *AppUI) decryptLocalFileToWorkspace(filePath string) {
 			ui.reloadLocal()
 		}
 		if res.Outcome.DecryptedSize <= maxWorkspaceCaptureBytes {
-			id := ui.addMonitoredItemWithCipherSHA(filePath, outName, "local-file", "", "", "", "", sha256File(filePath), res.Outcome)
+			id := ui.addMonitoredItemWithOpts(filePath, outName, "local-file", "", "", "", "", sha256File(filePath), res.Outcome, MonitoredItemOpts{
+				ReadOnly:        res.SourceReadOnly,
+				LocalOutputPath: res.OutputPath,
+			})
 			ui.refreshAll()
 			ui.switchNav("monitored")
 			if ui.openMonitorEditor != nil {
@@ -451,17 +520,12 @@ func (ui *AppUI) decryptLocalFileToWorkspace(filePath string) {
 		} else {
 			ui.refreshAll()
 		}
-		for _, sig := range res.Outcome.Signatures {
-			if sig.Valid != nil && !*sig.Valid {
-				dialog.ShowInformation(
-					ui.tr("Cảnh báo chữ ký không hợp lệ", "Invalid Signature Warning"),
-					ui.sigStatus(false, sig.SignerName, sig.KeyID, sig.Error),
-					ui.win,
-				)
-				break
-			}
+		ui.showSignatureAlertIfNeeded(res.Outcome)
+		if res.RedirectedToInbox {
+			ui.notify(fmt.Sprintf(ui.tr("Nguồn chỉ đọc -> Đã giải mã vào Inbox: %s", "Read-only source -> Decrypted to Inbox: %s"), res.OutputPath))
+		} else {
+			ui.notify(fmt.Sprintf(ui.tr("Đã giải mã -> %s", "Decrypted -> %s"), res.OutputPath))
 		}
-		ui.notify(fmt.Sprintf(ui.tr("Đã giải mã -> %s", "Decrypted -> %s"), res.OutputPath))
 	})
 }
 
@@ -530,15 +594,21 @@ func (ui *AppUI) downloadAndDecryptCloudFile(cf cloud.CloudFileEntry) {
 			fyne.Do(func() { ui.showErr(aErr) })
 			return
 		}
-		dlBytes, dlErr := appSvc.DownloadCloudFile(context.Background(), backend, auth, cf)
+		tmpPath, dlSize, dlErr := appSvc.DownloadCloudFileToTemp(context.Background(), backend, auth, cf)
 		fyne.Do(func() {
 			if dlErr != nil {
 				ui.showErr(dlErr)
 				return
 			}
-			art := pgp.DetectPgpArtifact(dlBytes, cf.Name)
+			var peek []byte
+			if f, oErr := os.Open(tmpPath); oErr == nil {
+				peek, _ = io.ReadAll(io.LimitReader(f, 1<<20))
+				_ = f.Close()
+			}
+			art := pgp.DetectPgpArtifact(peek, cf.Name)
 			if art == "pgp-public-key" || art == "pgp-private-key" {
-				parsed, pErr := appSvc.ImportKeysFromBytes(dlBytes, "cloud")
+				defer func() { _ = os.Remove(tmpPath) }()
+				parsed, pErr := appSvc.ImportKeysFromFile(tmpPath, "cloud", app.MaxKeyImportBytes)
 				if pErr != nil {
 					ui.showErr(pErr)
 					return
@@ -548,33 +618,44 @@ func (ui *AppUI) downloadAndDecryptCloudFile(cf cloud.CloudFileEntry) {
 				ui.notify(fmt.Sprintf(ui.tr("Đã nhập %d khóa từ %s", "Imported %d key(s) from %s"), len(parsed), cf.Name))
 				return
 			}
-			ui.resolveDecryptPassphrases(dlBytes, func(passMap map[string]string, symPass string) {
-				out, decErr := appSvc.DecryptBytes(dlBytes, passMap, symPass, "cloud-decrypt", cf.Name, cf.Provider)
+			ui.resolveDecryptPassphrases(peek, func(passMap map[string]string, symPass string) {
+				defer func() { _ = os.Remove(tmpPath) }()
+				const maxWorkspaceCaptureBytes int64 = 16 << 20
+				snap, _ := ui.store.Snapshot()
+				isRO := cf.CanEdit != nil && !*cf.CanEdit
+				cipherSHA := sha256File(tmpPath)
+				res, decErr := appSvc.DecryptFile(app.DecryptFileRequest{
+					InPath:               tmpPath,
+					FallbackOutDir:       ui.resolveLocalInboxDir(),
+					DefaultOutName:       pgp.StripPgpExtension(cf.Name),
+					UseSenderFilename:    true,
+					PassphrasesByKeyID:   passMap,
+					SymmetricPassphrase:  symPass,
+					RequireTrustedSigner: snap.Settings.RequireTrustedSigner,
+					CaptureBytesLimit:    maxWorkspaceCaptureBytes,
+					RecordHistory:        true,
+				})
 				if decErr != nil {
 					ui.showErr(decErr)
 					return
 				}
-				outName := out.OriginalFilename
-				if outName == "" {
-					outName = pgp.StripPgpExtension(cf.Name)
-				}
-				wsID := ui.addMonitoredItem(cf.Name, outName, cf.Provider, cf.Provider, cf.ID, cf.Path, "", dlBytes, out)
-				ui.refreshAll()
-				ui.switchNav("monitored")
-				if ui.openMonitorEditor != nil {
-					ui.openMonitorEditor(wsID)
-				}
-				for _, sig := range out.Signatures {
-					if sig.Valid != nil && !*sig.Valid {
-						dialog.ShowInformation(
-							ui.tr("Cảnh báo chữ ký không hợp lệ", "Invalid Signature Warning"),
-							ui.sigStatus(false, sig.SignerName, sig.KeyID, sig.Error),
-							ui.win,
-						)
-						break
+				_ = dlSize
+				outName := filepath.Base(res.OutputPath)
+				if res.Outcome.DecryptedSize <= maxWorkspaceCaptureBytes {
+					wsID := ui.addMonitoredItemWithOpts(cf.Name, outName, cf.Provider, cf.Provider, cf.ID, cf.Path, "", cipherSHA, res.Outcome, MonitoredItemOpts{
+						ReadOnly:        isRO,
+						LocalOutputPath: res.OutputPath,
+					})
+					ui.refreshAll()
+					ui.switchNav("monitored")
+					if ui.openMonitorEditor != nil {
+						ui.openMonitorEditor(wsID)
 					}
+				} else {
+					ui.refreshAll()
 				}
-				ui.notify(ui.tr("Đã giải mã file cloud vào mục Đồng bộ", "Cloud file decrypted into Synced Items"))
+				ui.showSignatureAlertIfNeeded(res.Outcome)
+				ui.notify(fmt.Sprintf(ui.tr("Đã tải & giải mã -> %s", "Downloaded & decrypted -> %s"), res.OutputPath))
 			})
 		})
 	}()

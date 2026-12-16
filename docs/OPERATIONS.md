@@ -22,12 +22,18 @@ Keynix stores all sensitive state (OpenPGP keyring, OAuth tokens, monitored item
 
 ## 2. FIDO2 Hardware 2FA & Recovery
 
-### Lost or Replaced FIDO2 Security Key
-Use your one-time Recovery Key via GUI (**Lost your Security Key?** on the unlock gate) or CLI:
+### Forgotten Master Password or Lost FIDO2 Security Key
+Use your one-time Recovery Key via GUI (**Forgot password / Recover?** on the unlock gate) or CLI:
 
 ```bash
 keynix recover --code KNX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
 ```
+
+To create, rotate, or remove a Recovery Key in advance (supported on both password-only vaults and FIDO2 vaults):
+- **GUI:** **Settings → Security → Vault Recovery Key** (or opt in during Vault Creation)
+- **CLI:** `keynix recovery-key` (or `keynix recovery-key --disable` on password-only vaults)
+
+> Never store the plaintext `KNX-...` recovery key inside `~/.keynix/` alongside `vault.enc` or upload it unencrypted to cloud storage.
 
 This operation:
 1. Unlocks the vault using the `recoverySlot`,
@@ -54,6 +60,12 @@ Unplug and re-plug your FIDO2 security key.
 Core OpenPGP and vault operations require **zero network access**:
 - Turn off automatic update checks under **Settings → General → Check for updates automatically** (or ignore `check-update` in CLI).
 - Use interactive TTY prompts instead of `--pass` or `KEYNIX_VAULT_PASS` whenever possible so secrets do not appear in shell history or process listings.
+
+### Air-Gapped Shared Mounts (NFS / SMB Read-Only)
+- Add external shared folders under **Settings → Sharing & NFS → Mount Shared Folder...** (or `+ Mount Shared Folder...` in the sidebar).
+- When decrypting a file on a read-only mount (`READ-ONLY (RO)`), Keynix automatically writes the decrypted output into **Local Decrypt Inbox** (default `~/Downloads/Keynix-Inbox`, configurable under **Settings → Sharing & NFS**).
+- If the sender drops `.pub.asc` keys (or `_TEAM_KEYS/*.asc`), Keynix detects them automatically and displays formatted fingerprints for out-of-band verification.
+- The active Explorer folder is monitored every 2.5 seconds using metadata fingerprinting (compatible with NFS/SMB mounts where kernel `inotify` events do not fire for remote writes).
 
 Common CLI workflows:
 ```bash
