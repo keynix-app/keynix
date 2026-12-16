@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Keynix — Secure Key &amp; Encryption Manager</title>
 <meta name="description" content="Keynix: desktop OpenPGP manager with an Argon2id + AES-256-GCM vault and optional FIDO2 hardware 2FA. English and Vietnamese.">
 <meta property="og:title" content="Keynix — Secure Key & Encryption Manager">
@@ -13,8 +14,15 @@
 <link rel="alternate" hreflang="vi" href="?lang=vi">
 <style>
   :root {
+    color-scheme: light dark;
     --bg: #f7f8fa; --surface: #ffffff; --text: #16181d; --muted: #5b6270;
     --line: #e3e6eb; --accent: #d9272e; --accent-ink: #ffffff; --code: #0f1115; --code-text: #e6e8ec;
+    --bg: light-dark(#f7f8fa, #0f1115);
+    --surface: light-dark(#ffffff, #171a20);
+    --text: light-dark(#16181d, #e9ebef);
+    --muted: light-dark(#5b6270, #9aa1ad);
+    --line: light-dark(#e3e6eb, #272b33);
+    --code: light-dark(#0f1115, #0a0b0e);
     --radius: 10px;
   }
   @media (prefers-color-scheme: dark) {
@@ -174,7 +182,7 @@
       <a class="btn" href="https://github.com/keynix-app/keynix" data-i18n="hero.source">View source</a>
       <a class="btn" href="https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md" data-i18n="hero.spec">Read the spec</a>
     </div>
-    <div class="meta" data-i18n="hero.meta">v2.3 · GPL-3.0 · Linux, Windows, macOS · English &amp; Tiếng Việt</div>
+    <div class="meta" data-i18n="hero.meta">v2.3.3 · GPL-3.0 · Linux, Windows, macOS · English &amp; Tiếng Việt</div>
   </div>
 
   <div class="shot-hero">
@@ -215,10 +223,10 @@
       <p class="lead" data-i18n="features.lead">A focused OpenPGP workspace with a hardened vault, in a single binary.</p>
       <div class="grid">
         <div class="card"><h3 data-i18n="f1.t">OpenPGP keyring</h3><p data-i18n="f1.d">Generate Ed25519 or RSA keys, import from file, clipboard or keys.openpgp.org, inspect subkeys and certifications, certify others.</p></div>
-        <div class="card"><h3 data-i18n="f2.t">Encrypt, decrypt, sign</h3><p data-i18n="f2.d">Multi-recipient or passphrase encryption, detached and cleartext signatures, automatic recipient and private-key matching.</p></div>
-        <div class="card"><h3 data-i18n="f3.t">Encrypted vault</h3><p data-i18n="f3.d">Keys, tokens, history and settings in one file: Argon2id (64 MiB) + AES-256-GCM, crash-safe writes, mode 0600, auto-lock when idle.</p></div>
-        <div class="card"><h3 data-i18n="f4.t">FIDO2 hardware 2FA</h3><p data-i18n="f4.d">Bind a YubiKey or any FIDO2 key with hmac-secret. A one-time Recovery Key covers a lost token.</p></div>
-        <div class="card"><h3 data-i18n="f5.t">Cloud round-trip</h3><p data-i18n="f5.d">Open encrypted files on Google Drive or Dropbox, edit them, and encrypt back to the same recipients after you confirm them.</p></div>
+        <div class="card"><h3 data-i18n="f2.t">Encrypt, decrypt, sign</h3><p data-i18n="f2.d">Streaming OpenPGP encryption and detached signing, passphrase mode, automatic key matching, and blocks against revoked/expired/untrusted keys.</p></div>
+        <div class="card"><h3 data-i18n="f3.t">Encrypted vault</h3><p data-i18n="f3.d">Keys, tokens, audit history and settings in one file: Argon2id (64 MiB) + AES-256-GCM with AAD header binding, atomic writes, mode 0600, auto-lock.</p></div>
+        <div class="card"><h3 data-i18n="f4.t">FIDO2 hardware 2FA</h3><p data-i18n="f4.d">Bind a YubiKey or any FIDO2 key with hmac-secret. A one-time Recovery Key covers a lost token and rotates the vault key.</p></div>
+        <div class="card"><h3 data-i18n="f5.t">Cloud round-trip</h3><p data-i18n="f5.d">Stream encrypted uploads and downloads with Google Drive or Dropbox, edit in vault, and encrypt back after confirming recipients.</p></div>
         <div class="card"><h3 data-i18n="f6.t">Share links</h3><p data-i18n="f6.d">Paste a Drive, Dropbox or GitHub link and Keynix fetches and decrypts it. http/https only, private networks blocked, 50 MB cap.</p></div>
         <div class="card"><h3 data-i18n="f7.t">Encrypted notepad</h3><p data-i18n="f7.d">Write, encrypt and sign text for e-mail or chat; decrypt and verify pasted blocks. Clipboard auto-clears.</p></div>
         <div class="card"><h3 data-i18n="f8.t">Two languages</h3><p data-i18n="f8.d">App, CLI and docs in English and Vietnamese. The language follows your system and can be changed any time.</p></div>
@@ -303,6 +311,8 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
   <div class="wrap">
     <span>Keynix · GPL-3.0</span>
     <span><a href="https://github.com/keynix-app/keynix/blob/master/docs/SPEC.md" data-i18n="ft.spec">Spec</a> ·
+          <a href="https://github.com/keynix-app/keynix/blob/master/docs/OPERATIONS.md" data-i18n="ft.ops">Operations</a> ·
+          <a href="https://github.com/keynix-app/keynix/blob/master/SECURITY.md" data-i18n="ft.sec">Security</a> ·
           <a href="https://github.com/keynix-app/keynix/issues" data-i18n="ft.issues">Issues</a> ·
           <a href="https://github.com/keynix-app/keynix/security/advisories/new" data-i18n="ft.vuln">Report a vulnerability</a></span>
   </div>
@@ -335,14 +345,14 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
     "hero.title": "Khóa và tệp OpenPGP của bạn,<br>trong một vault mã hóa.",
     "hero.lead": "Keynix là ứng dụng desktop và CLI để mã hóa, giải mã và ký tệp — trên máy, Google Drive hay Dropbox — có thể bật thêm 2FA phần cứng FIDO2.",
     "hero.download": "Tải về", "hero.source": "Xem mã nguồn", "hero.spec": "Đọc đặc tả",
-    "hero.meta": "v2.3 · GPL-3.0 · Linux, Windows, macOS · English & Tiếng Việt",
+    "hero.meta": "v2.3.3 · GPL-3.0 · Linux, Windows, macOS · English & Tiếng Việt",
     "features.title": "Tính năng",
     "features.lead": "Không gian làm việc OpenPGP gọn gàng với vault được gia cố, trong một tệp chạy duy nhất.",
     "f1.t": "Kho khóa OpenPGP", "f1.d": "Tạo khóa Ed25519 hoặc RSA, nhập từ tệp, clipboard hoặc keys.openpgp.org, xem khóa con và chứng thực, chứng thực khóa người khác.",
-    "f2.t": "Mã hóa, giải mã, ký", "f2.d": "Mã hóa cho nhiều người nhận hoặc bằng passphrase, chữ ký tách rời và cleartext, tự khớp người nhận và private key.",
-    "f3.t": "Vault mã hóa", "f3.d": "Khóa, token, lịch sử và cài đặt trong một tệp: Argon2id (64 MiB) + AES-256-GCM, ghi an toàn khi mất điện, quyền 0600, tự khóa khi không dùng.",
-    "f4.t": "2FA phần cứng FIDO2", "f4.d": "Gắn YubiKey hoặc bất kỳ khóa FIDO2 nào hỗ trợ hmac-secret. Mã khôi phục dùng một lần phòng khi mất khóa.",
-    "f5.t": "Làm việc với cloud", "f5.d": "Mở tệp mã hóa trên Google Drive hoặc Dropbox, chỉnh sửa rồi mã hóa lại cho đúng người nhận sau khi bạn xác nhận.",
+    "f2.t": "Mã hóa, giải mã, ký", "f2.d": "Mã hóa và ký tách rời dạng streaming, passphrase đối xứng, tự khớp khóa và chặn khóa đã thu hồi / hết hạn / không tin cậy.",
+    "f3.t": "Vault mã hóa", "f3.d": "Khóa, token, nhật ký kiểm toán và cài đặt trong một tệp: Argon2id (64 MiB) + AES-256-GCM gắn kết AAD, ghi nguyên tử 0600, tự khóa.",
+    "f4.t": "2FA phần cứng FIDO2", "f4.d": "Gắn YubiKey hoặc bất kỳ khóa FIDO2 nào hỗ trợ hmac-secret. Mã khôi phục dùng một lần tự xoay khóa vault khi mất khóa.",
+    "f5.t": "Làm việc với cloud", "f5.d": "Truyền tải streaming tệp mã hóa trên Google Drive hoặc Dropbox, chỉnh sửa và mã hóa lại sau khi xác nhận người nhận.",
     "f6.t": "Link chia sẻ", "f6.d": "Dán link Drive, Dropbox hoặc GitHub, Keynix tải về và giải mã. Chỉ http/https, chặn mạng nội bộ, tối đa 50 MB.",
     "f7.t": "Notepad mã hóa", "f7.d": "Soạn, mã hóa và ký văn bản để gửi e-mail hay chat; giải mã và xác minh khối được dán vào. Clipboard tự xóa.",
     "f8.t": "Hai ngôn ngữ", "f8.d": "Ứng dụng, CLI và tài liệu bằng tiếng Việt và tiếng Anh. Ngôn ngữ theo hệ thống và đổi được bất cứ lúc nào.",
@@ -364,7 +374,7 @@ make deb               <span class="c"># dist/keynix_&lt;ver&gt;_amd64.deb</span
     "cli.decrypt": "Giải mã bằng private key phù hợp; không bao giờ ghi đè tệp có sẵn",
     "cli.sign": "Tạo chữ ký tách rời <code>.sig.asc</code>", "cli.verify": "Xác minh chữ ký tách rời",
     "cli.fetch": "Tải từ Drive, Dropbox, GitHub hoặc HTTPS", "cli.recover": "Mở khóa bằng Mã khôi phục khi mất khóa FIDO2",
-    "ft.spec": "Đặc tả", "ft.issues": "Báo lỗi", "ft.vuln": "Báo lỗ hổng bảo mật"
+    "ft.spec": "Đặc tả", "ft.ops": "Vận hành", "ft.sec": "Bảo mật", "ft.issues": "Báo lỗi", "ft.vuln": "Báo lỗ hổng bảo mật"
   };
 
   const original = new Map();

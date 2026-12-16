@@ -17,7 +17,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Go" src="https://img.shields.io/badge/go-1.26-00ADD8">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.2.0-informational">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.3.3-informational">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey">
 </p>
 
@@ -28,18 +28,38 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 (YubiKey, SoloKey, …) to open it.
 
 - **Website / docs:** https://keynix-app.github.io/keynix/
-- **Full technical spec:** [`docs/SPEC.md`](docs/SPEC.md)
+- **Technical spec & Operations:** [`docs/SPEC.md`](docs/SPEC.md) · [`docs/OPERATIONS.md`](docs/OPERATIONS.md) · [`SECURITY.md`](SECURITY.md)
 
-<p align="center"><img src="docs/assets/screens/keyring-en-light.png" width="860" alt="Keynix keyring"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/keyring-vi-dark.png">
+    <img src="docs/assets/screens/keyring-en-light.png" width="860" alt="Keynix keyring">
+  </picture>
+</p>
+
+<details>
+<summary>More screenshots (Unlock, FIDO2 2FA, Notepad, Settings)</summary>
+<br>
+<table>
+  <tr>
+    <td><img src="docs/assets/screens/gate-unlock-vi-light.png" alt="Unlock screen"><br><sub><b>Unlock / New Vault</b></sub></td>
+    <td><img src="docs/assets/screens/gate-fido2-vi-light.png" alt="FIDO2 2FA unlock"><br><sub><b>FIDO2 Hardware 2FA</b></sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/screens/notepad-en-light.png" alt="Encrypted Notepad"><br><sub><b>Encrypted Notepad</b></sub></td>
+    <td><img src="docs/assets/screens/settings-en-light.png" alt="Settings &amp; Security"><br><sub><b>Settings &amp; Security</b></sub></td>
+  </tr>
+</table>
+</details>
 
 ## Features
 
 | Area | What you get |
 |---|---|
-| **OpenPGP** | Generate Ed25519/Curve25519 (default), RSA-2048 or RSA-4096 keys; import/export armored keys; encrypt, decrypt, sign, verify (detached and cleartext); symmetric (passphrase) encryption; key certification; subkey/UID inspection. Built on [`ProtonMail/go-crypto`](https://github.com/ProtonMail/go-crypto). |
-| **Encrypted vault** | Keyring, history, settings and cloud tokens are stored in one file, encrypted with AES-256-GCM. The key is derived with Argon2id (t=3, m=64 MiB, p=4). Writes are crash-safe (fsync + rename, mode `0600`). Locks itself after 10 idle minutes by default. |
-| **Hardware 2FA** | Optional FIDO2 `hmac-secret` second factor, mixed with the password-derived key via HKDF-SHA256. Includes a 160-bit **Recovery Key** (`KNX-XXXX-…`) in case the security key is lost. Turning 2FA off requires the password *and* a touch. |
-| **Cloud** | Google Drive and Dropbox via RFC 8252 loopback OAuth + PKCE (ephemeral `127.0.0.1` listener). Browse, decrypt, edit and *encrypt back to source* after confirming the recipients. |
+| **OpenPGP** | Generate Ed25519/Curve25519 (default), RSA-2048 or RSA-4096 keys; import/export armored keys; streaming encrypt, decrypt, and detached sign/verify; cleartext signatures; passphrase encryption; rejects revoked, expired, or `never`-trust keys by default. Built on [`ProtonMail/go-crypto`](https://github.com/ProtonMail/go-crypto). |
+| **Encrypted vault** | Keyring, audit history, settings and cloud tokens in one file, encrypted with AES-256-GCM (header-bound AAD) + Argon2id (t=3, m=64 MiB, p=4). Writes are atomic (`0600`). Locks after 10 idle minutes by default. |
+| **Hardware 2FA** | Optional FIDO2 `hmac-secret` second factor mixed via HKDF-SHA256, plus a one-time 160-bit **Recovery Key** (`KNX-XXXX-…`) that rotates the vault DEK. Turning 2FA off requires the password *and* a touch. |
+| **Cloud** | Google Drive and Dropbox via RFC 8252 loopback OAuth + PKCE (streaming upload/download with 50 MB guard and bounded JSON/retries). Browse, decrypt, edit and *encrypt back to source* after confirming recipients. |
 | **Share links** | Fetch encrypted files from Google Drive / Dropbox / GitHub / plain HTTPS links (http/https only, private networks blocked, 50 MB cap). Look up and upload public keys on `keys.openpgp.org`. |
 | **Safe output** | File names embedded by the sender or a server are reduced to a bare name, and decrypted output never overwrites an existing file. Decompression is capped at 512 MB. |
 | **Workspace** | File explorer, inspector panel, monitored (decrypted-in-memory) items with dirty tracking, encrypted notepad, passphrase cache (default 15 min) and clipboard auto-clear (default 45 s). |
@@ -55,7 +75,7 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 
 ```bash
 make deb
-sudo dpkg -i dist/keynix_2.2.0_amd64.deb
+sudo dpkg -i dist/keynix_2.3.3_amd64.deb
 ```
 
 The package installs `/usr/bin/keynix`, a `.desktop` entry, the icon, and udev rules
@@ -132,7 +152,8 @@ error. Without `--out`, output files are never overwritten: an existing name get
 
 ```text
 cmd/keynix/          CLI entry point; launches the GUI when no subcommand is given
-internal/pgp/        OpenPGP operations (keygen, encrypt/decrypt, sign/verify, inspection)
+internal/app/        Shared application use-cases (streaming encrypt/decrypt, sign/verify, cloud)
+internal/pgp/        OpenPGP operations (keygen, streaming encrypt/decrypt, sign/verify, inspection)
 internal/vault/      Encrypted vault: Argon2id, AES-256-GCM, key slots, passphrase cache
 internal/hwkey/      FIDO2 hmac-secret enrollment/derivation, recovery keys
 internal/cloud/      Storage backend registry, Google Drive/Dropbox, OAuth, link fetcher
@@ -143,15 +164,13 @@ internal/update/     GitHub release check
 internal/version/    Build version
 internal/fyneui/     Fyne desktop UI (explorer, inspector, keyring, notepad, theme)
 packaging/linux/     .desktop entry and udev rules
-docs/                GitHub Pages site and SPEC.md
+docs/                GitHub Pages site, SPEC.md and OPERATIONS.md
+SECURITY.md          Vulnerability disclosure and Cosign/SHA-256 release verification
 ```
 
 ## Security
 
-Keynix has **not** been independently audited. Keep offline backups of your private keys and the
-Recovery Key. The threat model, crypto parameters and known limitations are in
-[`docs/SPEC.md`](docs/SPEC.md#7-security-model). Please report vulnerabilities privately through
-GitHub Security Advisories rather than public issues.
+Keynix has **not** been independently audited. Releases are verified in CI (`go vet`, `-race`, fuzzing, `govulncheck`, `staticcheck`, `gitleaks`, `CodeQL`) and signed with Sigstore Cosign (`checksums.txt.sig`). Keep offline backups of your private keys and the Recovery Key. See [`docs/SPEC.md`](docs/SPEC.md#7-security-model), [`docs/OPERATIONS.md`](docs/OPERATIONS.md), and [`SECURITY.md`](SECURITY.md).
 
 ## License
 

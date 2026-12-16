@@ -17,7 +17,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="Giấy phép: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Go" src="https://img.shields.io/badge/go-1.26-00ADD8">
-  <img alt="Phiên bản" src="https://img.shields.io/badge/version-2.2.0-informational">
+  <img alt="Phiên bản" src="https://img.shields.io/badge/version-2.3.3-informational">
   <img alt="Nền tảng" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey">
 </p>
 
@@ -28,18 +28,38 @@ cloud và tệp đang làm việc được giữ trong một vault mã hóa duy 
 thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) để mở vault.
 
 - **Website / tài liệu:** https://keynix-app.github.io/keynix/?lang=vi
-- **Đặc tả kỹ thuật (tiếng Anh):** [`docs/SPEC.md`](docs/SPEC.md)
+- **Đặc tả & Vận hành:** [`docs/SPEC.md`](docs/SPEC.md) · [`docs/OPERATIONS.md`](docs/OPERATIONS.md) · [`SECURITY.md`](SECURITY.md)
 
-<p align="center"><img src="docs/assets/screens/keyring-en-light.png" width="860" alt="Kho khóa Keynix"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/keyring-vi-dark.png">
+    <img src="docs/assets/screens/keyring-en-light.png" width="860" alt="Kho khóa Keynix">
+  </picture>
+</p>
+
+<details>
+<summary>Xem thêm ảnh chụp (Mở khóa, FIDO2 2FA, Notepad, Cài đặt)</summary>
+<br>
+<table>
+  <tr>
+    <td><img src="docs/assets/screens/gate-unlock-vi-light.png" alt="Màn hình mở khóa"><br><sub><b>Mở khóa / Tạo Vault</b></sub></td>
+    <td><img src="docs/assets/screens/gate-fido2-vi-light.png" alt="Mở khóa FIDO2 2FA"><br><sub><b>2FA Phần cứng FIDO2</b></sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/screens/notepad-en-light.png" alt="Notepad mã hóa"><br><sub><b>Notepad Mã hóa</b></sub></td>
+    <td><img src="docs/assets/screens/settings-en-light.png" alt="Cài đặt &amp; Bảo mật"><br><sub><b>Cài đặt &amp; Bảo mật</b></sub></td>
+  </tr>
+</table>
+</details>
 
 ## Tính năng
 
 | Mảng | Nội dung |
 |---|---|
-| **OpenPGP** | Tạo khóa Ed25519/Curve25519 (mặc định), RSA-2048 hoặc RSA-4096; nhập/xuất khóa armored; mã hóa, giải mã, ký, xác minh (tách rời và cleartext); mã hóa đối xứng bằng passphrase; chứng thực khóa; xem khóa con và UID. Dựa trên [`ProtonMail/go-crypto`](https://github.com/ProtonMail/go-crypto). |
-| **Vault mã hóa** | Kho khóa, lịch sử, cài đặt và token cloud nằm trong một tệp, mã hóa AES-256-GCM. Khóa dẫn xuất bằng Argon2id (t=3, m=64 MiB, p=4). Ghi an toàn khi mất điện (fsync + rename, quyền `0600`). Mặc định tự khóa sau 10 phút không dùng. |
-| **2FA phần cứng** | Yếu tố thứ hai FIDO2 `hmac-secret` (tùy chọn), trộn với khóa từ mật khẩu bằng HKDF-SHA256. Kèm **Mã khôi phục** 160 bit (`KNX-XXXX-…`) phòng khi mất khóa. Muốn tắt 2FA phải nhập mật khẩu *và* chạm khóa. |
-| **Cloud** | Google Drive và Dropbox qua OAuth loopback RFC 8252 + PKCE (cổng `127.0.0.1` tạm thời). Duyệt, giải mã, sửa rồi *Encrypt Back về nguồn* sau khi xác nhận người nhận. |
+| **OpenPGP** | Tạo khóa Ed25519/Curve25519 (mặc định), RSA-2048 hoặc RSA-4096; nhập/xuất khóa armored; mã hóa, giải mã và ký/xác minh tách rời dạng streaming; cleartext và passphrase; tự chặn khóa đã thu hồi, hết hạn hoặc không tin cậy (`never`). Dựa trên [`ProtonMail/go-crypto`](https://github.com/ProtonMail/go-crypto). |
+| **Vault mã hóa** | Kho khóa, nhật ký kiểm toán, cài đặt và token cloud nằm trong một tệp: AES-256-GCM (gắn kết AAD) + Argon2id (t=3, m=64 MiB, p=4). Ghi nguyên tử an toàn (`0600`), tự khóa sau 10 phút không dùng. |
+| **2FA phần cứng** | Yếu tố thứ hai FIDO2 `hmac-secret` trộn qua HKDF-SHA256, kèm **Mã khôi phục** 160 bit (`KNX-XXXX-…`) tự xoay DEK vault khi mất khóa. Muốn tắt 2FA phải nhập mật khẩu *và* chạm khóa. |
+| **Cloud** | Google Drive và Dropbox qua OAuth loopback RFC 8252 + PKCE (truyền tải streaming với giới hạn 50 MB và retry tự động). Duyệt, giải mã, sửa rồi *Encrypt Back về nguồn* sau khi xác nhận người nhận. |
 | **Link chia sẻ** | Tải tệp mã hóa từ link Google Drive / Dropbox / GitHub / HTTPS (chỉ http/https, chặn mạng nội bộ, tối đa 50 MB). Tra cứu và đăng public key lên `keys.openpgp.org`. |
 | **Ghi tệp an toàn** | Tên tệp do người gửi hoặc máy chủ đặt chỉ được giữ phần tên trần; tệp giải mã không bao giờ ghi đè tệp có sẵn. Giới hạn giải nén 512 MB. |
 | **Không gian làm việc** | Trình duyệt tệp, bảng chi tiết, mục đồng bộ (giải mã trong vault) có theo dõi chỉnh sửa, notepad mã hóa, lưu tạm passphrase (mặc định 15 phút), tự xóa clipboard (mặc định 45 giây). |
@@ -55,7 +75,7 @@ thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) �
 
 ```bash
 make deb
-sudo dpkg -i dist/keynix_2.2.0_amd64.deb
+sudo dpkg -i dist/keynix_2.3.3_amd64.deb
 ```
 
 Gói cài `/usr/bin/keynix`, mục `.desktop`, icon và udev rules (`70-keynix-fido.rules`) để dùng khóa
@@ -132,7 +152,8 @@ nhiều khóa sẽ báo lỗi. Khi không có `--out`, tệp đầu ra không ba
 
 ```text
 cmd/keynix/          Điểm vào CLI; mở GUI khi không có lệnh con
-internal/pgp/        Thao tác OpenPGP (tạo khóa, mã hóa/giải mã, ký/xác minh, xem khóa)
+internal/app/        Use-case dùng chung (streaming encrypt/decrypt, sign/verify, cloud)
+internal/pgp/        Thao tác OpenPGP (tạo khóa, streaming mã hóa/giải mã, ký/xác minh)
 internal/vault/      Vault mã hóa: Argon2id, AES-256-GCM, key slot, lưu tạm passphrase, tự khóa
 internal/hwkey/      Đăng ký/dẫn xuất FIDO2 hmac-secret, mã khôi phục
 internal/cloud/      Registry kho lưu trữ, Google Drive/Dropbox, OAuth, tải link
@@ -143,15 +164,13 @@ internal/update/     Kiểm tra bản mới trên GitHub
 internal/version/    Phiên bản build
 internal/fyneui/     Giao diện desktop Fyne (duyệt tệp, chi tiết, kho khóa, notepad, theme)
 packaging/linux/     Mục .desktop và udev rules
-docs/                Website GitHub Pages và SPEC.md
+docs/                Website GitHub Pages, SPEC.md và OPERATIONS.md
+SECURITY.md          Quy trình báo lỗi bảo mật và xác minh chữ ký Cosign/SHA-256
 ```
 
 ## Bảo mật
 
-Keynix **chưa** được kiểm định độc lập. Hãy sao lưu private key và Mã khôi phục ở nơi ngoại tuyến.
-Mô hình đe dọa, tham số mật mã và các giới hạn đã biết nằm trong
-[`docs/SPEC.md`](docs/SPEC.md#7-security-model). Vui lòng báo lỗ hổng riêng tư qua GitHub Security
-Advisories thay vì mở issue công khai.
+Keynix **chưa** được kiểm định độc lập. Các bản phát hành được kiểm tra tự động qua CI (`go vet`, `-race`, fuzzing, `govulncheck`, `staticcheck`, `gitleaks`, `CodeQL`) và ký số Sigstore Cosign (`checksums.txt.sig`). Hãy sao lưu private key và Mã khôi phục ở nơi ngoại tuyến. Xem thêm [`docs/SPEC.md`](docs/SPEC.md#7-security-model), [`docs/OPERATIONS.md`](docs/OPERATIONS.md) và [`SECURITY.md`](SECURITY.md).
 
 ## Giấy phép
 
