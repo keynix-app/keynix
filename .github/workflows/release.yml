@@ -26,9 +26,18 @@ jobs:
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.x', check-latest: true }
-      - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
+      - name: Install Linux build deps
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 5
+          done
       - name: Vet and test (with race detector)
-        run: go vet -tags wayland ./... && go test -race -short -tags wayland ./...
+        run: |
+          set -o pipefail
+          go vet -tags wayland ./...
+          go test -race -short -tags wayland ./... 2>&1 | tee /tmp/keynix-test.log || { grep -E "FAIL|panic:|DATA RACE|Error" /tmp/keynix-test.log | head -n 30 | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
       - name: Fuzz smoke check
         run: |
           go test -tags wayland -fuzz=FuzzVaultEnvelopeJSONAndOpen -fuzztime=5s ./internal/vault
@@ -55,7 +64,11 @@ jobs:
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - name: Build .deb and .tar.gz
         run: |
-          sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS desktop-file-utils
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS desktop-file-utils && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 5
+          done
           make deb VERSION="$VERSION" COMMIT="${GITHUB_SHA::7}"
           tar -C bin -czf "dist/keynix-$VERSION-linux-amd64.tar.gz" keynix
       - name: Build .rpm

@@ -25,9 +25,18 @@ jobs:
           git checkout -q FETCH_HEAD
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.x', check-latest: true }
-      - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
+      - name: Install Linux build deps
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 5
+          done
       - name: Vet and race tests
-        run: go vet -tags wayland ./... && go test -race -short -count=1 -tags wayland ./...
+        run: |
+          set -o pipefail
+          go vet -tags wayland ./...
+          go test -race -short -count=1 -tags wayland ./... 2>&1 | tee /tmp/keynix-test.log || { grep -E "FAIL|panic:|DATA RACE|Error" /tmp/keynix-test.log | head -n 30 | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
       - name: Fuzz smoke check
         run: |
           go test -tags wayland -fuzz=FuzzVaultEnvelopeJSONAndOpen -fuzztime=5s ./internal/vault
@@ -70,7 +79,13 @@ jobs:
           git checkout -q FETCH_HEAD
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.x', check-latest: true }
-      - run: sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS
+      - name: Install Linux build deps
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y $GO_LINUX_DEPS && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 5
+          done
       - uses: github/codeql-action/init@v3
         with:
           languages: go
