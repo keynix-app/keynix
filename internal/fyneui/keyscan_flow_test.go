@@ -49,6 +49,12 @@ func TestKeyScanAsksAgainAfterNotNow(t *testing.T) {
 	defer a.Quit()
 
 	scanDone := make(chan struct{}, 8)
+	var openedUIs []*AppUI
+	t.Cleanup(func() {
+		for _, u := range openedUIs {
+			u.stopLocalWatcher()
+		}
+	})
 	openSession := func(s *vault.Store) *AppUI {
 		w := a.NewWindow("Keynix")
 		w.Resize(fyne.NewSize(1280, 800))
@@ -57,6 +63,7 @@ func TestKeyScanAsksAgainAfterNotNow(t *testing.T) {
 			statusLabel: widget.NewLabel(""), activeNav: "keyring", viewMode: "list",
 			categoryFilter: "all", inspectorOpen: true,
 			onKeyScanDone: func() { scanDone <- struct{}{} }}
+		openedUIs = append(openedUIs, ui)
 		ui.showMainWorkspace()
 		return ui
 	}

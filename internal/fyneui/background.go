@@ -28,7 +28,7 @@ const (
 	updateCheckInterval = 24 * time.Hour
 )
 
-var localDirWatchInterval = 2500 * time.Millisecond
+const defaultLocalDirWatchInterval = 2500 * time.Millisecond
 
 func (ui *AppUI) setWatchTarget(dir, activeNav string) {
 	ui.watchMu.Lock()
@@ -51,25 +51,50 @@ func (ui *AppUI) stopLocalWatcher() {
 	ui.watchDir = ""
 	ui.watchActive = false
 	ui.watchBaselineDir = ""
-	if ui.watchStop != nil {
-		close(ui.watchStop)
-		ui.watchStop = nil
-	}
+	stopCh := ui.watchStop
+	doneCh := ui.watchDone
+	ui.watchStop = nil
+	ui.watchDone = nil
 	ui.watchMu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if doneCh != nil {
+		<-doneCh
+	}
 }
 
 func (ui *AppUI) startLocalWatcher() {
 	ui.watchMu.Lock()
+	prevStop := ui.watchStop
+	prevDone := ui.watchDone
+	ui.watchStop = nil
+	ui.watchDone = nil
+	ui.watchMu.Unlock()
+
+	if prevStop != nil {
+		close(prevStop)
+	}
+	if prevDone != nil {
+		<-prevDone
+	}
+
+	ui.watchMu.Lock()
 	ui.watchBaselineDir = ""
-	if ui.watchStop != nil {
-		close(ui.watchStop)
+	interval := ui.watchInterval
+	if interval <= 0 {
+		interval = defaultLocalDirWatchInterval
 	}
 	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
 	ui.watchStop = stopCh
+	ui.watchDone = doneCh
 	ui.watchMu.Unlock()
 
 	go func() {
-		t := time.NewTicker(localDirWatchInterval)
+		defer close(doneCh)
+		t := time.NewTicker(interval)
 		defer t.Stop()
 		var lastDir, lastFP string
 		for {

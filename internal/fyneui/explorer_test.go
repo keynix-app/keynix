@@ -46,6 +46,8 @@ func setupTestExplorerApp(t *testing.T, viewMode string) (*AppUI, string, func()
 	}
 	if err := store.UpdateQuiet(func(d *vault.VaultData) error {
 		d.Settings.Language = "en"
+		d.Settings.DisableUpdateCheck = true
+		d.Settings.DismissedHints = append(d.Settings.DismissedHints, hintKeyScan)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -70,7 +72,10 @@ func setupTestExplorerApp(t *testing.T, viewMode string) (*AppUI, string, func()
 		bgStarted:      true,
 	}
 	ui.showMainWorkspace()
-	return ui, home, func() { a.Quit() }
+	return ui, home, func() {
+		ui.stopLocalWatcher()
+		a.Quit()
+	}
 }
 
 func walkCanvasObjects(root fyne.CanvasObject, visit func(fyne.CanvasObject)) {

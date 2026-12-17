@@ -51,7 +51,9 @@ func TestThreePaneDesktopNavigationAndInspector(t *testing.T) {
 		viewMode:       "grid",
 		categoryFilter: "all",
 		inspectorOpen:  true,
+		bgStarted:      true,
 	}
+	defer ui.stopLocalWatcher()
 
 	ui.showMainWorkspace()
 	for _, nav := range []string{"local", "home", "google", "dropbox", "monitored", "notepad", "keyring"} {
@@ -476,6 +478,7 @@ func TestSettingsAndNotepadUIIntegration(t *testing.T) {
 func TestSettingsChangeMasterPasswordAndRecoveryUnlock(t *testing.T) {
 	ui, _, cleanup := setupTestExplorerApp(t, "list")
 	defer cleanup()
+	defer ui.stopLocalWatcher()
 
 	// Test Settings -> Change Master Password
 	ui.showSettingsDialog()
@@ -754,13 +757,8 @@ func TestReadOnlyShareUIAndTrustedMountAllowlist(t *testing.T) {
 }
 
 func TestLocalDirAutoRefreshWatcher(t *testing.T) {
-	prev := localDirWatchInterval
-	localDirWatchInterval = 15 * time.Millisecond
-	t.Cleanup(func() { localDirWatchInterval = prev })
-
 	ui, _, cleanup := setupTestExplorerApp(t, "list")
 	defer cleanup()
-	defer ui.stopLocalWatcher()
 
 	sharedDir := filepath.Join(t.TempDir(), "watched-nfs")
 	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
@@ -778,6 +776,9 @@ func TestLocalDirAutoRefreshWatcher(t *testing.T) {
 		reloads.Add(1)
 		origReload()
 	}
+	ui.watchMu.Lock()
+	ui.watchInterval = 15 * time.Millisecond
+	ui.watchMu.Unlock()
 	ui.startLocalWatcher()
 
 	// Wait deterministically for the watcher to capture the baseline fingerprint.

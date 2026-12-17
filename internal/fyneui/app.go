@@ -67,7 +67,9 @@ type AppUI struct {
 	watchDir         string
 	watchActive      bool
 	watchBaselineDir string
+	watchInterval    time.Duration
 	watchStop        chan struct{}
+	watchDone        chan struct{}
 
 	selectedItem *InspectorItem
 	batchQueue   []string
