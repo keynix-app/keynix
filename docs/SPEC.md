@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 2.4.1 |
+| Version | 2.4.x ([Releases](https://github.com/keynix-app/keynix/releases)) |
 | App ID | `org.keynix.desktop` |
 | Module | `github.com/keynix-app/keynix` |
 | Language / UI | Go 1.26, Fyne v2.8 |

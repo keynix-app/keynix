@@ -24,6 +24,15 @@ jobs:
       # actions/checkout does not support SHA-256 repositories yet; plain git does.
       - name: Checkout
         run: git clone --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+      - name: Inject latest release version
+        run: |
+          VER=$(git ls-remote --tags --sort=-v:refname "https://github.com/$GITHUB_REPOSITORY.git" 'v*' | awk -F/ '!/\^\{\}$/ {print $NF; exit}')
+          if [ -z "$VER" ] && [ -f internal/version/VERSION ]; then
+            VER="v$(tr -d '[:space:]' < internal/version/VERSION)"
+          fi
+          if [ -n "$VER" ]; then
+            sed -i "s|<span id=\"hero-ver\"></span>|<span id=\"hero-ver\">${VER} · </span>|g" docs/index.html
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
