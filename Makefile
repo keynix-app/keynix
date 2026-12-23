@@ -3,7 +3,7 @@ APP_ID       ?= org.keynix.desktop
 # Version comes from the latest git tag (v2.3.0 -> 2.3.0); override with `make VERSION=x.y.z`.
 VERSION      ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)
 ifeq ($(strip $(VERSION)),)
-VERSION      := 2.4.0
+VERSION      := 2.4.1
 endif
 COMMIT       ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 ARCH         ?= $(shell dpkg --print-architecture 2>/dev/null || echo amd64)

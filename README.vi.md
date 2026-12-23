@@ -17,7 +17,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="Giấy phép: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Go" src="https://img.shields.io/badge/go-1.26-00ADD8">
-  <img alt="Phiên bản" src="https://img.shields.io/badge/version-2.4.0-informational">
+  <img alt="Phiên bản" src="https://img.shields.io/badge/version-2.4.1-informational">
   <img alt="Nền tảng" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey">
 </p>
 
@@ -86,7 +86,7 @@ thể bắt buộc dùng thêm khóa bảo mật FIDO2 (YubiKey, SoloKey, …) �
 
 ```bash
 make deb
-sudo dpkg -i dist/keynix_2.4.0_amd64.deb
+sudo dpkg -i dist/keynix_2.4.1_amd64.deb
 ```
 
 Gói cài `/usr/bin/keynix`, mục `.desktop`, icon và udev rules (`70-keynix-fido.rules`) để dùng khóa

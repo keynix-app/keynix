@@ -17,7 +17,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Go" src="https://img.shields.io/badge/go-1.26-00ADD8">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.4.0-informational">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.4.1-informational">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey">
 </p>
 
@@ -86,7 +86,7 @@ single encrypted vault (`~/.keynix/vault.enc`) and can optionally require a FIDO
 
 ```bash
 make deb
-sudo dpkg -i dist/keynix_2.4.0_amd64.deb
+sudo dpkg -i dist/keynix_2.4.1_amd64.deb
 ```
 
 The package installs `/usr/bin/keynix`, a `.desktop` entry, the icon, and udev rules
