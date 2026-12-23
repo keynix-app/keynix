@@ -15,6 +15,7 @@ import (
 	"github.com/keynix-app/keynix/internal/cloud"
 	"github.com/keynix-app/keynix/internal/hwkey"
 	"github.com/keynix-app/keynix/internal/pgp"
+	"github.com/keynix-app/keynix/internal/update"
 	"github.com/keynix-app/keynix/internal/vault"
 )
 
@@ -876,4 +877,35 @@ func TestConfirmDangerCancelAndConfirm(t *testing.T) {
 	if !ran {
 		t.Fatalf("expected confirm button to execute dangerous callback")
 	}
+}
+
+func TestUpdateDialogFitsButtonsOnOneRow(t *testing.T) {
+	ui, _, cleanup := setupTestExplorerApp(t, "list")
+	defer cleanup()
+
+	ui.curLang, ui.fallbackLang = "vi", "vi"
+	ui.updateInfo = &update.Info{
+		Current:   "2.3.3",
+		Available: true,
+		Download:  "https://github.com/keynix-app/keynix/releases/download/v2.4.0/keynix_2.4.0_amd64.deb",
+		Latest:    update.Release{Tag: "v2.4.1", HTMLURL: "https://github.com/keynix-app/keynix/releases/tag/v2.4.1"},
+	}
+	ui.showUpdateDialog()
+	ov := ui.win.Canvas().Overlays().Top()
+	if ov == nil {
+		t.Fatalf("expected update sheet overlay")
+	}
+	if ov.Size().Width < ov.MinSize().Width {
+		t.Fatalf("update dialog width %v is smaller than minSize %v", ov.Size().Width, ov.MinSize().Width)
+	}
+	var pkgShown bool
+	for _, o := range test.LaidOutObjects(ov) {
+		if l, ok := o.(*widget.Label); ok && l.Text == "keynix_2.4.0_amd64.deb" {
+			pkgShown = true
+		}
+	}
+	if !pkgShown {
+		t.Fatalf("expected package filename displayed in update dialog")
+	}
+	ov.Hide()
 }

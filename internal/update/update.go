@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -144,9 +146,16 @@ func checkAPI(ctx context.Context, repo, current string) (Info, error) {
 	return info, nil
 }
 
-// PickAsset chooses the download that fits goos/goarch, by file-name convention:
-// keynix_<ver>_<arch>.deb, keynix-<ver>-windows-amd64.exe / .zip, keynix-<ver>-darwin-arm64.zip …
+// PickAsset chooses the download that fits goos/goarch, preferring native
+// installers (.deb on Ubuntu/Debian, .rpm on Fedora/RHEL, .msi/.exe on Windows,
+// .dmg on macOS) before generic archives (.tar.gz / .zip).
 func PickAsset(assets []Asset, goos, goarch string) (Asset, bool) {
+	return PickAssetWithPref(assets, goos, goarch, detectLinuxPkgPref())
+}
+
+// PickAssetWithPref picks the best matching release asset for the target OS/arch
+// and preferred Linux package format ("deb", "rpm", or "tar").
+func PickAssetWithPref(assets []Asset, goos, goarch, linuxPkg string) (Asset, bool) {
 	archNames := map[string][]string{
 		"amd64": {"amd64", "x86_64", "x64"},
 		"arm64": {"arm64", "aarch64"},
@@ -154,37 +163,152 @@ func PickAsset(assets []Asset, goos, goarch string) (Asset, bool) {
 	if archNames == nil {
 		archNames = []string{goarch}
 	}
-	osNames := map[string][]string{
-		"linux":   {"linux", ".deb"},
-		"windows": {"windows", ".exe"},
-		"darwin":  {"darwin", "macos", ".dmg"},
-	}[goos]
 	best, bestScore := Asset{}, 0
 	for _, a := range assets {
 		if !strings.HasPrefix(a.URL, "https://github.com/") {
 			continue
 		}
 		n := strings.ToLower(a.Name)
-		if strings.HasSuffix(n, ".sha256") || strings.HasSuffix(n, ".sig") || strings.HasSuffix(n, ".asc") || strings.Contains(n, "checksums") {
+		if strings.HasSuffix(n, ".sha256") || strings.HasSuffix(n, ".sig") ||
+			strings.HasSuffix(n, ".asc") || strings.HasSuffix(n, ".pem") ||
+			strings.HasSuffix(n, ".json") || strings.Contains(n, "checksums") {
 			continue
 		}
-		score := 0
-		for _, o := range osNames {
-			if strings.Contains(n, o) {
-				score += 2
-			}
-		}
+		archOK := false
 		for _, ar := range archNames {
 			if strings.Contains(n, ar) {
-				score++
+				archOK = true
 				break
 			}
 		}
-		if score >= 3 && score > bestScore {
+		if !archOK {
+			continue
+		}
+		score := scoreAssetForOS(n, goos, linuxPkg)
+		if score > bestScore {
 			best, bestScore = a, score
 		}
 	}
 	return best, bestScore > 0
+}
+
+func scoreAssetForOS(lowerName, goos, linuxPkg string) int {
+	switch goos {
+	case "linux":
+		isDeb := strings.HasSuffix(lowerName, ".deb")
+		isRPM := strings.HasSuffix(lowerName, ".rpm")
+		isTar := strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".tgz")
+		if !strings.Contains(lowerName, "linux") && !isDeb && !isRPM {
+			return 0
+		}
+		switch linuxPkg {
+		case "rpm":
+			if isRPM {
+				return 12
+			}
+			if isTar {
+				return 6
+			}
+			if isDeb {
+				return 4
+			}
+		case "tar":
+			if isTar {
+				return 12
+			}
+			if isDeb {
+				return 6
+			}
+			if isRPM {
+				return 4
+			}
+		default: // "deb" (Ubuntu/Debian and default native Linux package)
+			if isDeb {
+				return 12
+			}
+			if isTar {
+				return 6
+			}
+			if isRPM {
+				return 4
+			}
+		}
+		return 3
+	case "windows":
+		if !strings.Contains(lowerName, "windows") && !strings.HasSuffix(lowerName, ".exe") && !strings.HasSuffix(lowerName, ".msi") {
+			return 0
+		}
+		switch {
+		case strings.HasSuffix(lowerName, ".msi"):
+			return 12
+		case strings.HasSuffix(lowerName, ".exe"):
+			return 10
+		case strings.HasSuffix(lowerName, ".zip"):
+			return 6
+		}
+		return 4
+	case "darwin":
+		if !strings.Contains(lowerName, "darwin") && !strings.Contains(lowerName, "macos") && !strings.HasSuffix(lowerName, ".dmg") {
+			return 0
+		}
+		switch {
+		case strings.HasSuffix(lowerName, ".dmg"):
+			return 12
+		case strings.HasSuffix(lowerName, ".zip"):
+			return 6
+		}
+		return 4
+	default:
+		return 0
+	}
+}
+
+func detectLinuxPkgPref() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	if raw, err := os.ReadFile("/etc/os-release"); err == nil {
+		if pref := parseOSReleasePkgPref(string(raw)); pref != "" {
+			return pref
+		}
+	}
+	if _, err := exec.LookPath("dpkg"); err == nil {
+		return "deb"
+	}
+	if _, err := exec.LookPath("rpm"); err == nil {
+		return "rpm"
+	}
+	return "tar"
+}
+
+func parseOSReleasePkgPref(osRelease string) string {
+	var id, idLike string
+	for _, line := range strings.Split(osRelease, "\n") {
+		line = strings.TrimSpace(line)
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.ToLower(strings.Trim(v, `"'`))
+		switch k {
+		case "ID":
+			id = v
+		case "ID_LIKE":
+			idLike = v
+		}
+	}
+	combined := " " + id + " " + idLike + " "
+	for _, debToken := range []string{" debian ", " ubuntu ", " linuxmint ", " pop ", " elementary ", " kali ", " raspbian "} {
+		if strings.Contains(combined, debToken) {
+			return "deb"
+		}
+	}
+	for _, rpmToken := range []string{" fedora ", " rhel ", " centos ", " rocky ", " almalinux ", " suse ", " opensuse ", " opensuse-tumbleweed ", " opensuse-leap "} {
+		if strings.Contains(combined, rpmToken) {
+			return "rpm"
+		}
+	}
+	return ""
 }
 
 // Compare compares two versions like "2.10.0" and "2.9.1" (a leading "v" and a

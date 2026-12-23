@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -439,11 +440,21 @@ func (ui *AppUI) showUpdateDialog() {
 		d.Hide()
 	})
 	skip.Importance = widget.LowImportance
+	pkgName := path.Base(info.Download)
+	if info.Download == "" || info.Download == info.Latest.HTMLURL {
+		pkgName = ui.tr("Trang phát hành GitHub", "GitHub Releases page")
+	}
 	body := widget.NewForm(
 		widget.NewFormItem(ui.tr("Đang dùng", "Installed"), widget.NewLabel(version.Version)),
 		widget.NewFormItem(ui.tr("Bản mới", "Available"), widget.NewLabelWithStyle(info.Latest.Version(), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})),
+		widget.NewFormItem(ui.tr("Gói tải về", "Package"), widget.NewLabel(pkgName)),
 	)
 	d = ui.newSheet(fmt.Sprintf(ui.tr("Có bản Keynix %s", "Keynix %s is available"), info.Latest.Version()), body, ui.tr("Để sau", "Later"), skip, notes, download)
-	d.Resize(fyne.NewSize(520, d.MinSize().Height))
+	min := d.MinSize()
+	w := min.Width
+	if w < 560 {
+		w = 560
+	}
+	d.Resize(fyne.NewSize(w, min.Height))
 	d.Show()
 }

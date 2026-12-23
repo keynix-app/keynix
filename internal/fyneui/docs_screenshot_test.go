@@ -115,8 +115,10 @@ func TestDocScreenshots(t *testing.T) {
 				ui.showEncryptConfigDialog([]string{filepath.Join(home, "Documents", "budget.xlsx")}, false)
 			}),
 			dlg("update", func(ui *AppUI) {
-				ui.updateInfo = &update.Info{Current: "2.3.1", Available: true,
-					Latest: update.Release{Tag: "v2.4.0", HTMLURL: "https://github.com/keynix-app/keynix/releases/tag/v2.4.0"}}
+				ui.curLang, ui.fallbackLang = "vi", "vi"
+				ui.updateInfo = &update.Info{Current: "2.3.3", Available: true,
+					Download: "https://github.com/keynix-app/keynix/releases/download/v2.4.0/keynix_2.4.0_amd64.deb",
+					Latest:   update.Release{Tag: "v2.4.0", HTMLURL: "https://github.com/keynix-app/keynix/releases/tag/v2.4.0"}}
 				ui.showUpdateDialog()
 			}),
 			dlg("recovery-key", func(ui *AppUI) { ui.showRecoveryKeySheet("KNX-7Q2M-XF4K-93LD-PA6W-ZT8H-R5CN-JY2E", nil) }),

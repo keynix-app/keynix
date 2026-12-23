@@ -43,8 +43,55 @@ func TestPickAsset(t *testing.T) {
 			t.Errorf("%s/%s: got %q", c.os, c.arch, a.URL)
 		}
 	}
-	if a, ok := PickAsset(assets, "linux", "amd64"); !ok || (a.URL != "https://github.com/x/deb" && a.URL != "https://github.com/x/linux") {
-		t.Errorf("linux/amd64: got %q", a.URL)
+	if a, ok := PickAssetWithPref(assets, "linux", "amd64", "deb"); !ok || a.URL != "https://github.com/x/deb" {
+		t.Errorf("linux/amd64 deb pref: got %q", a.URL)
+	}
+	if a, ok := PickAssetWithPref(assets, "linux", "amd64", "tar"); !ok || a.URL != "https://github.com/x/linux" {
+		t.Errorf("linux/amd64 tar pref: got %q", a.URL)
+	}
+	rpmAssets := append([]Asset{{Name: "keynix-2.4.0-1.x86_64.rpm", URL: "https://github.com/x/rpm"}}, assets...)
+	if a, ok := PickAssetWithPref(rpmAssets, "linux", "amd64", "rpm"); !ok || a.URL != "https://github.com/x/rpm" {
+		t.Errorf("linux/amd64 rpm pref: got %q", a.URL)
+	}
+	// Full 14-asset release matrix (alphabetical order as returned by GitHub API).
+	releaseSorted := []Asset{
+		{Name: "checksums.txt", URL: "https://github.com/x/sums"},
+		{Name: "checksums.txt.pem", URL: "https://github.com/x/pem"},
+		{Name: "checksums.txt.sig", URL: "https://github.com/x/sig"},
+		{Name: "keynix-2.4.0-1.x86_64.rpm", URL: "https://github.com/x/rpm"},
+		{Name: "keynix-2.4.0-darwin-amd64.dmg", URL: "https://github.com/x/mac-intel-dmg"},
+		{Name: "keynix-2.4.0-darwin-amd64.zip", URL: "https://github.com/x/mac-intel-zip"},
+		{Name: "keynix-2.4.0-darwin-arm64.dmg", URL: "https://github.com/x/mac-arm-dmg"},
+		{Name: "keynix-2.4.0-darwin-arm64.zip", URL: "https://github.com/x/mac-arm-zip"},
+		{Name: "keynix-2.4.0-linux-amd64.tar.gz", URL: "https://github.com/x/tar"},
+		{Name: "keynix-2.4.0-sbom.cdx.json", URL: "https://github.com/x/sbom"},
+		{Name: "keynix-2.4.0-windows-amd64.exe", URL: "https://github.com/x/win-exe"},
+		{Name: "keynix-2.4.0-windows-amd64.msi", URL: "https://github.com/x/win-msi"},
+		{Name: "keynix-2.4.0-windows-amd64.zip", URL: "https://github.com/x/win-zip"},
+		{Name: "keynix_2.4.0_amd64.deb", URL: "https://github.com/x/deb"},
+	}
+	matrixCases := []struct{ os, arch, pref, want string }{
+		{"linux", "amd64", "deb", "https://github.com/x/deb"},
+		{"linux", "amd64", "rpm", "https://github.com/x/rpm"},
+		{"linux", "amd64", "tar", "https://github.com/x/tar"},
+		{"windows", "amd64", "", "https://github.com/x/win-msi"},
+		{"darwin", "arm64", "", "https://github.com/x/mac-arm-dmg"},
+		{"darwin", "amd64", "", "https://github.com/x/mac-intel-dmg"},
+	}
+	for _, mc := range matrixCases {
+		a, ok := PickAssetWithPref(releaseSorted, mc.os, mc.arch, mc.pref)
+		if !ok || a.URL != mc.want {
+			t.Errorf("matrix %s/%s (%s): got %q want %q", mc.os, mc.arch, mc.pref, a.URL, mc.want)
+		}
+	}
+	if got := parseOSReleasePkgPref("ID=ubuntu\nID_LIKE=debian\n"); got != "deb" {
+		t.Errorf("expected deb for ubuntu, got %q", got)
+	}
+	if got := parseOSReleasePkgPref("ID=fedora\n"); got != "rpm" {
+		t.Errorf("expected rpm for fedora, got %q", got)
+	}
+	if got := parseOSReleasePkgPref("ID=arch\n"); got != "" {
+		t.Errorf("expected empty pref for arch (fallback tar), got %q", got)
 	}
 	if _, ok := PickAsset(assets, "linux", "riscv64"); ok {
 		t.Error("no asset should match riscv64")
